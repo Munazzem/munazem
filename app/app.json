@@ -63,9 +63,7 @@
     "updates": {
       "url": "https://u.expo.dev/9aa64a08-2aad-4799-946c-4cb7a9bf4798"
     },
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
+    "runtimeVersion": "1.0.0",
     "extra": {
       "eas": {
         "projectId": "9aa64a08-2aad-4799-946c-4cb7a9bf4798"
