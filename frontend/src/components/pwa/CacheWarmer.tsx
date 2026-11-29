@@ -22,7 +22,6 @@ const TEACHER_ROUTES = [
     '/smart-card',
     '/messages',
     '/inquiries',
-    '/whatsapp-cloud',
     '/assistants',
     '/dashboard/settings',
     // Dynamic route App-Shell templates used by Service Worker offline matcher

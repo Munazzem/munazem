@@ -32,8 +32,9 @@ import { useAuthStore } from '@/lib/store/auth.store';
 import { useUIStore } from '@/lib/store/ui.store';
 import { QK } from '@/lib/query-keys';
 import { fetchInquiryCounts } from '@/lib/api/inquiries';
+import { fetchTeacherCloudConfig } from '@/lib/api/whatsapp-cloud';
 
-const getNavItems = (role?: string, permissions?: any) => {
+const getNavItems = (role?: string, permissions?: any, whatsappCloudEnabled = false) => {
     if (role === 'superAdmin') {
         return [
             { name: 'لوحة التحكم',   href: '/admin',          icon: LayoutDashboard },
@@ -124,14 +125,17 @@ const getNavItems = (role?: string, permissions?: any) => {
         { name: 'الإعدادات',         href: '/dashboard/settings',  icon: Settings        },
     ];
 
-    // Teacher gets extra links: Parent Messages, Parent Inquiries, WhatsApp Cloud, and Assistants Management
+    // Teacher gets extra links: Parent Messages, Parent Inquiries, WhatsApp Cloud (ONLY if enabled by SuperAdmin), and Assistants Management
     if (role === 'teacher') {
-        base.splice(8, 0,
+        const teacherExtras = [
             { name: 'رسائل أولياء الأمور',     href: '/messages',       icon: MessageSquare },
             { name: 'استفسارات أولياء الأمور', href: '/inquiries',      icon: Inbox         },
-            { name: 'واتساب الرسمي (Cloud)',   href: '/whatsapp-cloud', icon: Cloud         },
-            { name: 'المساعدين',               href: '/assistants',     icon: ShieldCheck   }
-        );
+            ...(whatsappCloudEnabled
+                ? [{ name: 'واتساب الرسمي (Cloud)', href: '/whatsapp-cloud', icon: Cloud }]
+                : []),
+            { name: 'المساعدين',               href: '/assistants',     icon: ShieldCheck   },
+        ];
+        base.splice(8, 0, ...teacherExtras);
     }
 
     // Assistant gets Parent Inquiries only when canManageInquiries === true
@@ -174,7 +178,22 @@ export function Sidebar() {
 
     const activePermissions =
         user?.role === 'centerSupervisor' ? user?.supervisorPermissions : user?.assistantPermissions;
-    const navItems = getNavItems(user?.role, activePermissions);
+
+    // Only check WhatsApp Cloud access for teachers so the link stays hidden unless enabled by SuperAdmin
+    const { data: teacherCloudConfig } = useQuery({
+        queryKey: ['whatsapp-cloud', 'teacher-config'],
+        queryFn: fetchTeacherCloudConfig,
+        enabled: isMounted && user?.role === 'teacher',
+        staleTime: 5 * 60_000,
+        refetchOnWindowFocus: false,
+        retry: false,
+    });
+
+    const navItems = getNavItems(
+        user?.role,
+        activePermissions,
+        Boolean(teacherCloudConfig?.enabledByAdmin)
+    );
 
     // Fetch open inquiry counts only in standalone Teacher / permitted Assistant mode (never in Center mode)
     const canAccessInquiries =
