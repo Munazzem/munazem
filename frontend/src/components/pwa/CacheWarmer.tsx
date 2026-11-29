@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/lib/store/auth.store';
 
-const CACHE_VERSION = 'v5';
+const CACHE_VERSION = 'v6';
 const PAGES_CACHE = `pages-${CACHE_VERSION}`;
 const RSC_CACHE = `pages-rsc-${CACHE_VERSION}`;
 const STATIC_ASSETS_CACHE = `next-static-assets-${CACHE_VERSION}`;
@@ -12,7 +12,7 @@ const STATIC_ASSETS_CACHE = `next-static-assets-${CACHE_VERSION}`;
 const TEACHER_ROUTES = [
     '/dashboard',
     '/students',
-    '/student-affairs',
+    '/students/affairs',
     '/groups',
     '/sessions',
     '/exams',
@@ -21,7 +21,10 @@ const TEACHER_ROUTES = [
     '/reports',
     '/smart-card',
     '/messages',
+    '/inquiries',
+    '/whatsapp-cloud',
     '/assistants',
+    '/dashboard/settings',
     // Dynamic route App-Shell templates used by Service Worker offline matcher
     '/sessions/__offline_id__',
     '/students/__offline_id__',
@@ -42,19 +45,21 @@ const CENTER_ROUTES = [
     '/center/messages',
     '/center/supervisors',
     '/center/settings',
+    '/exams',
     // Dynamic route App-Shell templates for Center mode
     '/center/attendance/__offline_id__',
     '/center/students/stage/__offline_id__',
     '/center/students/__offline_id__',
 ];
 
-const WARM_CACHE_TIMESTAMP_KEY = 'munazem_route_cache_warmed_at_v5';
+const WARM_CACHE_TIMESTAMP_KEY = 'munazem_route_cache_warmed_at_v6';
 const WARM_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 /**
- * Background Route & App-Shell Cache Warmer (v5)
- * Pre-fetches and persists clean (non-redirected) Next.js RSC payloads & HTML documents
- * into the versioned Service Worker CacheStorage so installed PWAs never show "You are offline".
+ * Background Route & App-Shell Cache Warmer (v6 - Vercel Skew/dpl & Nested Chunk Safe)
+ * Pre-fetches and persists clean (non-redirected) Next.js RSC payloads, HTML documents,
+ * AND all route-specific JS/CSS chunks (including Vercel `?dpl=...` URLs and RSC `static/chunks/...` refs)
+ * so navigating to ANY unvisited page offline works seamlessly without ChunkLoadError.
  */
 export function CacheWarmer() {
     const router = useRouter();
@@ -70,11 +75,13 @@ export function CacheWarmer() {
         const isCenterRole = user.role === 'centerOwner' || user.role === 'centerSupervisor';
         const routesToWarm = isCenterRole ? CENTER_ROUTES : TEACHER_ROUTES;
 
-        const warmRoutes = async () => {
+        const warmRoutes = async (force = false) => {
+            if (!navigator.onLine || isWarmingRef.current) return;
+
             try {
                 const lastWarmed = Number(sessionStorage.getItem(WARM_CACHE_TIMESTAMP_KEY) || '0');
                 const hasCachesApi = 'caches' in window;
-                if (lastWarmed && Date.now() - lastWarmed < WARM_CACHE_TTL_MS && hasCachesApi) {
+                if (!force && lastWarmed && Date.now() - lastWarmed < WARM_CACHE_TTL_MS && hasCachesApi) {
                     const rscCache = await window.caches.open(RSC_CACHE);
                     const sampleCheck = await rscCache.match(
                         window.location.origin + (isCenterRole ? '/center/attendance/__offline_id__' : '/sessions/__offline_id__'),
@@ -95,13 +102,31 @@ export function CacheWarmer() {
                 const origin = window.location.origin;
                 const discoveredStaticUrls = new Set<string>();
 
+                /**
+                 * Extracts Next.js static asset URLs from HTML, RSC Flight payloads, and JS chunks.
+                 * Handles:
+                 * 1. Full `/_next/static/...` URLs (including Vercel `?dpl=...` query strings!)
+                 * 2. Bare `static/chunks/...` references inside Next.js App Router RSC Flight streams
+                 */
                 const extractStaticAssets = (text: string) => {
-                    const regex = /\/_next\/static\/[^"'\s)\\<>]+/g;
+                    // Pattern A: /_next/static/... (with optional ?dpl=... query params)
+                    const fullRegex = /\/_next\/static\/[^"'\s)\\<>`]+/g;
                     let match: RegExpExecArray | null;
-                    while ((match = regex.exec(text)) !== null) {
-                        const assetPath = match[0];
-                        if (assetPath.endsWith('.js') || assetPath.endsWith('.css') || assetPath.endsWith('.woff2')) {
-                            discoveredStaticUrls.add(origin + assetPath);
+                    while ((match = fullRegex.exec(text)) !== null) {
+                        const raw = match[0].replace(/\\+$/, '');
+                        const pathOnly = raw.split('?')[0];
+                        if (/\.(?:js|css|woff2)$/i.test(pathOnly)) {
+                            discoveredStaticUrls.add(origin + raw);
+                        }
+                    }
+
+                    // Pattern B: bare static/chunks/... or static/css/... in RSC Flight payloads
+                    const bareRegex = /(?:^|["'(,=])(static\/(?:chunks|css|media)\/[^"'\s)\\<>`]+)/g;
+                    while ((match = bareRegex.exec(text)) !== null) {
+                        const raw = match[1].replace(/\\+$/, '');
+                        const pathOnly = raw.split('?')[0];
+                        if (/\.(?:js|css|woff2)$/i.test(pathOnly)) {
+                            discoveredStaticUrls.add(`${origin}/_next/${raw}`);
                         }
                     }
                 };
@@ -129,62 +154,90 @@ export function CacheWarmer() {
                     }
                 } catch {}
 
-                // 2. Warm routes sequentially (1 route at a time with 300ms pacing)
-                for (let i = 0; i < routesToWarm.length; i++) {
+                // 2. Warm routes in small parallel batches of 3 (completes in ~2-3s instead of 15s!)
+                const routeBatchSize = 3;
+                for (let i = 0; i < routesToWarm.length; i += routeBatchSize) {
                     if (!navigator.onLine) break;
-                    const route = routesToWarm[i];
-                    const fullUrl = origin + route;
+                    const batch = routesToWarm.slice(i, i + routeBatchSize);
 
-                    try {
-                        const rscRes = await fetch(route, {
-                            headers: { RSC: '1' },
-                            credentials: 'same-origin',
-                        });
-                        if (rscRes.ok) {
-                            const rscText = await putCleanResponse(rscCache, fullUrl, rscRes);
-                            extractStaticAssets(rscText);
-                        }
-                    } catch {}
-
-                    try {
-                        const htmlRes = await fetch(route, {
-                            headers: { Accept: 'text/html,application/xhtml+xml' },
-                            credentials: 'same-origin',
-                        });
-                        if (htmlRes.ok) {
-                            const htmlText = await putCleanResponse(pagesCache, fullUrl, htmlRes);
-                            extractStaticAssets(htmlText);
-                        }
-                    } catch {}
-
-                    await new Promise((r) => setTimeout(r, 300));
-                }
-
-                // 3. Cache all discovered /_next/static/ JS & CSS chunks for those routes
-                const staticList = Array.from(discoveredStaticUrls);
-                const chunkBatchSize = 4;
-                for (let i = 0; i < staticList.length; i += chunkBatchSize) {
-                    if (!navigator.onLine) break;
-                    const chunkBatch = staticList.slice(i, i + chunkBatchSize);
                     await Promise.allSettled(
-                        chunkBatch.map(async (assetUrl) => {
+                        batch.map(async (route) => {
+                            const fullUrl = origin + route;
+
                             try {
-                                const cached = await staticAssetsCache.match(assetUrl, { ignoreSearch: true });
-                                if (!cached) {
-                                    const res = await fetch(assetUrl, { credentials: 'same-origin' });
-                                    if (res.ok) {
-                                        await staticAssetsCache.put(assetUrl, res.clone());
-                                    }
+                                const rscRes = await fetch(route, {
+                                    headers: { RSC: '1' },
+                                    credentials: 'same-origin',
+                                });
+                                if (rscRes.ok) {
+                                    const rscText = await putCleanResponse(rscCache, fullUrl, rscRes);
+                                    extractStaticAssets(rscText);
+                                }
+                            } catch {}
+
+                            try {
+                                const htmlRes = await fetch(route, {
+                                    headers: { Accept: 'text/html,application/xhtml+xml' },
+                                    credentials: 'same-origin',
+                                });
+                                if (htmlRes.ok) {
+                                    const htmlText = await putCleanResponse(pagesCache, fullUrl, htmlRes);
+                                    extractStaticAssets(htmlText);
                                 }
                             } catch {}
                         })
                     );
+
+                    await new Promise((r) => setTimeout(r, 80));
+                }
+
+                // 3. Cache all discovered /_next/static/ JS & CSS chunks (plus 1-level nested dynamic chunks)
+                const cacheStaticBatch = async (urls: string[], discoverNested: boolean) => {
+                    const nestedFound: string[] = [];
+                    const chunkBatchSize = 6;
+                    for (let i = 0; i < urls.length; i += chunkBatchSize) {
+                        if (!navigator.onLine) break;
+                        const chunkBatch = urls.slice(i, i + chunkBatchSize);
+                        await Promise.allSettled(
+                            chunkBatch.map(async (assetUrl) => {
+                                try {
+                                    const cached = await staticAssetsCache.match(assetUrl, { ignoreSearch: true });
+                                    if (!cached) {
+                                        const res = await fetch(assetUrl, { credentials: 'same-origin' });
+                                        if (res.ok) {
+                                            const clone = res.clone();
+                                            await staticAssetsCache.put(assetUrl, res);
+                                            if (discoverNested && /\.js(?:\?|$)/i.test(assetUrl)) {
+                                                const jsText = await clone.text();
+                                                const prevSize = discoveredStaticUrls.size;
+                                                extractStaticAssets(jsText);
+                                                if (discoveredStaticUrls.size > prevSize) {
+                                                    discoveredStaticUrls.forEach((u) => {
+                                                        if (!urls.includes(u)) nestedFound.push(u);
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                } catch {}
+                            })
+                        );
+                    }
+                    return Array.from(new Set(nestedFound));
+                };
+
+                const firstPassUrls = Array.from(discoveredStaticUrls);
+                const nestedUrls = await cacheStaticBatch(firstPassUrls, true);
+                if (nestedUrls.length > 0 && navigator.onLine) {
+                    await cacheStaticBatch(nestedUrls, false);
                 }
 
                 try {
                     sessionStorage.setItem(WARM_CACHE_TIMESTAMP_KEY, String(Date.now()));
                 } catch {}
-                console.log('[CacheWarmer] ✅ All static & dynamic App-Shell routes cached (v5).');
+                console.log(
+                    `[CacheWarmer] ✅ Cached ${routesToWarm.length} routes + ${discoveredStaticUrls.size} static JS/CSS chunks (v6).`
+                );
             } catch (err) {
                 console.warn('[CacheWarmer] Non-fatal route warming error:', err);
             } finally {
@@ -192,12 +245,17 @@ export function CacheWarmer() {
             }
         };
 
-        const timer = setTimeout(warmRoutes, 3000);
-        window.addEventListener('online', warmRoutes);
+        const timer = setTimeout(() => warmRoutes(false), 1200);
+        const onOnline = () => warmRoutes(false);
+        const onManualPreload = () => warmRoutes(true);
+
+        window.addEventListener('online', onOnline);
+        window.addEventListener('munazem:preload-offline-data', onManualPreload);
 
         return () => {
             clearTimeout(timer);
-            window.removeEventListener('online', warmRoutes);
+            window.removeEventListener('online', onOnline);
+            window.removeEventListener('munazem:preload-offline-data', onManualPreload);
         };
     }, [isAuthenticated, user, router]);
 
