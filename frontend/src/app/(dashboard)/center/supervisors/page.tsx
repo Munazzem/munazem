@@ -38,13 +38,20 @@ import {
 
 const DEFAULT_FINANCIAL_PERMS: ISupervisorPermissions = {
     canViewFinancials: true,
+    canViewOwnTreasury: true,
+    canViewAllFinancials: false,
     canRecordPayments: true,
     canManageExpenses: true,
+    canEditDeleteTransactions: false,
+    canApplyDiscounts: true,
     canViewReports: true,
     canTakeAttendance: false,
     canEditAttendance: false,
     canViewAttendance: true,
+    canCloseSession: false,
     canManageStudents: true,
+    canManageAffairs: true,
+    canWaiveDebt: false,
     canManageTeachers: false,
     canManagePackages: false,
     canCreateExams: false,
@@ -53,13 +60,20 @@ const DEFAULT_FINANCIAL_PERMS: ISupervisorPermissions = {
 
 const DEFAULT_ATTENDANCE_PERMS: ISupervisorPermissions = {
     canViewFinancials: false,
+    canViewOwnTreasury: true,
+    canViewAllFinancials: false,
     canRecordPayments: false,
     canManageExpenses: false,
+    canEditDeleteTransactions: false,
+    canApplyDiscounts: false,
     canViewReports: false,
     canTakeAttendance: true,
     canEditAttendance: true,
     canViewAttendance: true,
+    canCloseSession: true,
     canManageStudents: true,
+    canManageAffairs: true,
+    canWaiveDebt: false,
     canManageTeachers: false,
     canManagePackages: false,
     canCreateExams: false,
@@ -67,19 +81,25 @@ const DEFAULT_ATTENDANCE_PERMS: ISupervisorPermissions = {
 };
 
 const ALL_PERMISSION_KEYS: Array<{ key: keyof ISupervisorPermissions; label: string; group: string }> = [
-    { key: 'canViewFinancials', label: 'الاطلاع على الحسابات والماليات', group: 'الماليات' },
-    { key: 'canRecordPayments', label: 'تسجيل المقبوضات والمدفوعات', group: 'الماليات' },
-    { key: 'canManageExpenses', label: 'إدارة المصروفات اليومية', group: 'الماليات' },
-    { key: 'canViewReports', label: 'الاطلاع على التقارير المالية', group: 'الماليات' },
+    { key: 'canViewOwnTreasury', label: 'الاطلاع على خزنته الشخصية وعهدته فقط (فصل الماليات)', group: 'الماليات والخزنة' },
+    { key: 'canViewAllFinancials', label: 'الاطلاع على ماليات السنتر الكلية وخزن باقي المساعدين', group: 'الماليات والخزنة' },
+    { key: 'canRecordPayments', label: 'تسجيل المقبوضات وتحصيل المصروفات (في خزنته)', group: 'الماليات والخزنة' },
+    { key: 'canManageExpenses', label: 'تسجيل مصروفات يومية من خزنته', group: 'الماليات والخزنة' },
+    { key: 'canApplyDiscounts', label: 'السماح بعمل خصم على مصاريف الطلاب', group: 'الماليات والخزنة' },
+    { key: 'canEditDeleteTransactions', label: 'تعديل أو حذف المعاملات المالية المسجلة', group: 'الماليات والخزنة' },
+    { key: 'canViewReports', label: 'الاطلاع على التقارير المالية', group: 'الماليات والخزنة' },
 
     { key: 'canTakeAttendance', label: 'تسجيل الحضور والغياب (باركود/يدوي)', group: 'الحضور والغياب' },
+    { key: 'canCloseSession', label: 'إنهاء الحصة وإرسال إشعارات الانتهاء والغياب', group: 'الحضور والغياب' },
     { key: 'canEditAttendance', label: 'تعديل سجلات الحضور السابقة', group: 'الحضور والغياب' },
     { key: 'canViewAttendance', label: 'عرض كشوفات الحضور', group: 'الحضور والغياب' },
 
-    { key: 'canManageStudents', label: 'إدارة الطلاب واشتراكاتهم', group: 'الإدارة العامة' },
-    { key: 'canManageTeachers', label: 'إدارة المدرسين', group: 'الإدارة العامة' },
-    { key: 'canManagePackages', label: 'إدارة الباقات التعليمية', group: 'الإدارة العامة' },
-    { key: 'canSendNotifications', label: 'إرسال رسائل وإشعارات للطلاب', group: 'الإدارة العامة' },
+    { key: 'canManageStudents', label: 'إدارة الطلاب واشتراكاتهم', group: 'شئون الطلاب والإدارة' },
+    { key: 'canManageAffairs', label: 'الوصول لصفحة شئون الطلاب (المتأخرات والمنقطعين)', group: 'شئون الطلاب والإدارة' },
+    { key: 'canWaiveDebt', label: 'إسقاط وحذف مديونيات الطلاب بدون دفع', group: 'شئون الطلاب والإدارة' },
+    { key: 'canManageTeachers', label: 'إدارة المدرسين', group: 'شئون الطلاب والإدارة' },
+    { key: 'canManagePackages', label: 'إدارة الباقات التعليمية', group: 'شئون الطلاب والإدارة' },
+    { key: 'canSendNotifications', label: 'إرسال رسائل وإشعارات لأولياء الأمور', group: 'شئون الطلاب والإدارة' },
 ];
 
 export default function CenterSupervisorsPage() {
@@ -129,14 +149,35 @@ export default function CenterSupervisorsPage() {
         },
     });
 
-    const deleteMutation = useMutation({
-        mutationFn: deleteCenterSupervisor,
-        onSuccess: () => {
-            toast.success('تم تعطيل حساب المشرف بنجاح');
+    const toggleActiveMutation = useMutation({
+        mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
+            updateCenterSupervisor(id, { isActive }),
+        onSuccess: (_res, variables) => {
+            toast.success(
+                variables.isActive
+                    ? '✅ تم إعادة تفعيل حساب المشرف بنجاح'
+                    : 'تم تعطيل حساب المشرف مؤقتاً بنجاح'
+            );
             queryClient.invalidateQueries({ queryKey: ['center', 'supervisors'] });
         },
         onError: (err: any) => {
-            toast.error(err.response?.data?.message || 'حدث خطأ أثناء تعطيل المشرف');
+            toast.error(err.response?.data?.message || 'حدث خطأ أثناء تغيير حالة الحساب');
+        },
+    });
+
+    const deleteMutation = useMutation({
+        mutationFn: ({ id, permanent }: { id: string; permanent?: boolean }) =>
+            deleteCenterSupervisor(id, permanent),
+        onSuccess: (_res, variables) => {
+            toast.success(
+                variables.permanent
+                    ? '🗑️ تم حذف حساب المشرف نهائياً بنجاح'
+                    : 'تم تعطيل حساب المشرف بنجاح'
+            );
+            queryClient.invalidateQueries({ queryKey: ['center', 'supervisors'] });
+        },
+        onError: (err: any) => {
+            toast.error(err.response?.data?.message || 'حدث خطأ أثناء حذف المشرف');
         },
     });
 
@@ -310,7 +351,7 @@ export default function CenterSupervisorsPage() {
                                     </div>
                                 </div>
 
-                                <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-end gap-2">
+                                <div className="mt-4 pt-3 border-t border-gray-100 flex flex-wrap items-center justify-end gap-1.5">
                                     <Button
                                         variant="ghost"
                                         size="sm"
@@ -318,20 +359,65 @@ export default function CenterSupervisorsPage() {
                                         className="h-8 px-2.5 text-xs font-bold text-gray-600 hover:text-primary rounded-lg"
                                     >
                                         <Edit2 className="h-3.5 w-3.5 ml-1" />
-                                        تعديل الصلاحيات
+                                        الصلاحيات
                                     </Button>
+
+                                    {supervisor.isActive ? (
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            disabled={toggleActiveMutation.isPending}
+                                            onClick={() => {
+                                                if (confirm(`هل تريد تعطيل حساب المشرف ${supervisor.name} مؤقتاً؟`)) {
+                                                    toggleActiveMutation.mutate({
+                                                        id: supervisor._id,
+                                                        isActive: false,
+                                                    });
+                                                }
+                                            }}
+                                            className="h-8 px-2.5 text-xs font-bold text-amber-700 hover:bg-amber-50 rounded-lg"
+                                        >
+                                            <Lock className="h-3.5 w-3.5 ml-1" />
+                                            تعطيل
+                                        </Button>
+                                    ) : (
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            disabled={toggleActiveMutation.isPending}
+                                            onClick={() =>
+                                                toggleActiveMutation.mutate({
+                                                    id: supervisor._id,
+                                                    isActive: true,
+                                                })
+                                            }
+                                            className="h-8 px-2.5 text-xs font-bold text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 rounded-lg"
+                                        >
+                                            <UserCheck className="h-3.5 w-3.5 ml-1" />
+                                            تفعيل الحساب
+                                        </Button>
+                                    )}
+
                                     <Button
                                         variant="ghost"
                                         size="sm"
+                                        disabled={deleteMutation.isPending}
                                         onClick={() => {
-                                            if (confirm(`هل أنت متأكد من تعطيل حساب المشرف ${supervisor.name}؟`)) {
-                                                deleteMutation.mutate(supervisor._id);
+                                            if (
+                                                confirm(
+                                                    `⚠️ هل أنت متأكد من حذف حساب المشرف (${supervisor.name}) نهائياً؟\nسيتم مسح الحساب نهائياً ويمكنك استخدام رقم هاتفه مجدداً، مع بقاء معاملاته المالية المسجلة في السجل.`
+                                                )
+                                            ) {
+                                                deleteMutation.mutate({
+                                                    id: supervisor._id,
+                                                    permanent: true,
+                                                });
                                             }
                                         }}
                                         className="h-8 px-2.5 text-xs font-bold text-rose-600 hover:bg-rose-50 rounded-lg"
                                     >
                                         <Trash2 className="h-3.5 w-3.5 ml-1" />
-                                        تعطيل
+                                        حذف نهائي
                                     </Button>
                                 </div>
                             </div>

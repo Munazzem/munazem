@@ -76,7 +76,15 @@ export default function StageStudentsPage() {
     const searchParams = useSearchParams();
     const queryClient = useQueryClient();
 
-    const stageId = (params?.stageId as string) || '';
+    const rawStageId = (params?.stageId as string) || '';
+    const stageId = (() => {
+        if (rawStageId && rawStageId !== '__offline_id__') return rawStageId;
+        if (typeof window !== 'undefined') {
+            const m = window.location.pathname.match(/^\/center\/students\/stage\/([^/]+)/);
+            if (m && m[1] && m[1] !== '__offline_id__') return decodeURIComponent(m[1]);
+        }
+        return rawStageId;
+    })();
     const stageConfig = getStageConfig(stageId);
     const initialGradeParam = searchParams.get('grade');
 
@@ -90,6 +98,7 @@ export default function StageStudentsPage() {
     );
     const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
     const [studentTypeFilter, setStudentTypeFilter] = useState<'ALL' | 'PACKAGE' | 'PRIVATE' | 'BOTH'>('ALL');
+    const [selectedTeacherId, setSelectedTeacherId] = useState<string>(searchParams.get('teacherId') || 'ALL');
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
     const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -164,6 +173,7 @@ export default function StageStudentsPage() {
             selectedGrade,
             isActiveParam,
             studentTypeFilter,
+            selectedTeacherId,
             page,
             pageSize,
         ],
@@ -173,6 +183,7 @@ export default function StageStudentsPage() {
                 gradeLevel: selectedGrade !== 'ALL' ? selectedGrade : undefined,
                 isActive: isActiveParam,
                 studentType: studentTypeFilter !== 'ALL' ? studentTypeFilter : undefined,
+                centerTeacherId: selectedTeacherId !== 'ALL' ? selectedTeacherId : undefined,
                 search: effectiveSearch,
                 page,
                 limit: pageSize,
@@ -186,8 +197,9 @@ export default function StageStudentsPage() {
     const totalResults = response?.total ?? 0;
     const totalPages = response?.totalPages || 1;
     const gradeCounts: Record<string, number> = response?.gradeCounts || {};
+    const typeCounts = response?.typeCounts;
 
-    // Packages, Teachers, Groups queries (lazy-loaded only when modal is open)
+    // Packages, Teachers, Groups queries
     const { data: packages = [] } = useQuery<ICenterPackage[]>({
         queryKey: ['center', 'packages'],
         queryFn: () => fetchCenterPackages({ isActive: true }),
@@ -198,7 +210,6 @@ export default function StageStudentsPage() {
     const { data: teachers = [] } = useQuery<ICenterTeacher[]>({
         queryKey: ['center', 'teachers'],
         queryFn: () => fetchCenterTeachers({ isActive: true }),
-        enabled: isAddOpen,
         staleTime: 5 * 60 * 1000,
     });
 
@@ -222,7 +233,12 @@ export default function StageStudentsPage() {
             typeof t.teacherId === 'object' ? (t.teacherId as any)._id : t.teacherId
         );
 
+        const pkgGroupIds = (pkg.teachers || [])
+            .map((t: any) => (typeof t.groupId === 'object' ? t.groupId?._id : t.groupId))
+            .filter(Boolean);
+
         const matchingGroups = groups.filter((g) => {
+            if (pkgGroupIds.includes(g._id)) return true;
             const teacherId = typeof g.centerTeacherId === 'object' ? (g.centerTeacherId as any)._id : g.centerTeacherId;
             const matchesTeacher = pkgTeacherIds.includes(teacherId);
             const matchesGrade = g.gradeLevel === pkg.gradeLevel;
@@ -230,7 +246,25 @@ export default function StageStudentsPage() {
             return matchesTeacher && matchesGrade && matchesType;
         });
 
-        setSelectedPackageGroupIds(matchingGroups.map((g) => g._id));
+        // Auto-select only subjects with a single matching class so students are not
+        // automatically enrolled into multiple teachers/slots for the same subject.
+        const groupsBySubject = new Map<string, string[]>();
+        for (const g of matchingGroups) {
+            const subj = typeof g.centerTeacherId === 'object'
+                ? ((g.centerTeacherId as any)?.subject || '').trim()
+                : '';
+            const key = subj ? subj.toLowerCase() : `__group_${g._id}`;
+            const list = groupsBySubject.get(key) || [];
+            list.push(g._id);
+            groupsBySubject.set(key, list);
+        }
+        const autoSelectedIds: string[] = [];
+        for (const ids of groupsBySubject.values()) {
+            if (ids.length === 1) {
+                autoSelectedIds.push(ids[0]);
+            }
+        }
+        setSelectedPackageGroupIds(autoSelectedIds);
     };
 
     const togglePackageGroup = (groupId: string) => {
@@ -348,13 +382,14 @@ export default function StageStudentsPage() {
         setPackageId(fallbackPkgId || '');
         setSelectedPackageGroupIds([]);
         setSelectedPrivateTeachers([]);
-        setEnrollImmediately(true);
+        setEnrollImmediately(false);
         setIsAddOpen(true);
 
         setIsLoadingEditEnrollment(true);
         try {
             const enrollment = await fetchStudentEnrollment(student._id);
-            if (enrollment) {
+            if (enrollment && !(enrollment as any).isVirtualFallback) {
+                setEnrollImmediately(true);
                 setEnrollmentType((enrollment.type as CenterEnrollmentType) || student.studentType || 'PACKAGE');
                 const pkgIdVal = typeof enrollment.packageId === 'object'
                     ? (enrollment.packageId as any)?._id
@@ -443,7 +478,7 @@ export default function StageStudentsPage() {
                             studentId: created._id,
                             type: enrollmentType,
                             packageId: (enrollmentType === 'PACKAGE' || enrollmentType === 'BOTH') && packageId ? packageId : undefined,
-                            packageGroups: (enrollmentType === 'PACKAGE' || enrollmentType === 'BOTH') && selectedPackageGroupIds.length > 0 ? selectedPackageGroupIds : undefined,
+                            packageGroups: (enrollmentType === 'PACKAGE' || enrollmentType === 'BOTH') ? selectedPackageGroupIds : undefined,
                             packageDiscount: (enrollmentType === 'PACKAGE' || enrollmentType === 'BOTH') && packageDiscountType ? {
                                 type: packageDiscountType,
                                 value: pDiscVal,
@@ -775,20 +810,60 @@ export default function StageStudentsPage() {
                         </button>
                     </div>
 
-                    {/* Student Subscription Type Filter (باكيدج / برايفت) */}
-                    <div className="flex items-center gap-1 bg-gray-100/80 p-1 rounded-xl border border-gray-200/70">
+                    {/* Teacher Filter (تصنيف حسب المدرس) */}
+                    <div className="flex items-center gap-1.5">
+                        <select
+                            value={selectedTeacherId}
+                            onChange={(e) => {
+                                setSelectedTeacherId(e.target.value);
+                                setPage(1);
+                            }}
+                            aria-label="تصنيف حسب المدرس"
+                            className={`h-9 px-3 rounded-xl border text-xs font-bold transition-all focus:outline-none focus:ring-2 focus:ring-primary/20 ${
+                                selectedTeacherId !== 'ALL'
+                                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                    : 'bg-white border-gray-200 text-gray-700'
+                            }`}
+                        >
+                            <option value="ALL">كل المدرسين</option>
+                            {teachers.map((t) => (
+                                <option key={t._id} value={t._id}>
+                                    أ/ {t.name} {t.subject ? `— ${t.subject}` : ''}
+                                </option>
+                            ))}
+                        </select>
+                        {selectedTeacherId !== 'ALL' && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSelectedTeacherId('ALL');
+                                    setPage(1);
+                                }}
+                                title="إلغاء فلتر المدرس"
+                                className="h-9 w-9 flex items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-400 hover:text-red-600 hover:border-red-200 transition-colors"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Student Subscription Type Filter (باكيدج / برايفت / الاتنين مع بعض) */}
+                    <div className="flex items-center gap-1 bg-gray-100/80 p-1 rounded-xl border border-gray-200/70 flex-wrap">
                         <button
                             type="button"
                             onClick={() => {
                                 setStudentTypeFilter('ALL');
                                 setPage(1);
                             }}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${studentTypeFilter === 'ALL'
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${studentTypeFilter === 'ALL'
                                     ? 'bg-white text-gray-900 shadow-xs'
                                     : 'text-gray-500 hover:text-gray-800'
                                 }`}
                         >
-                            كل الاشتراكات
+                            <span>الكل</span>
+                            {typeCounts && (
+                                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/10">{typeCounts.total}</span>
+                            )}
                         </button>
                         <button
                             type="button"
@@ -796,12 +871,17 @@ export default function StageStudentsPage() {
                                 setStudentTypeFilter('PACKAGE');
                                 setPage(1);
                             }}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${studentTypeFilter === 'PACKAGE'
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${studentTypeFilter === 'PACKAGE'
                                     ? 'bg-blue-600 text-white shadow-xs'
                                     : 'text-gray-500 hover:text-blue-700'
                                 }`}
                         >
-                            باكيدج
+                            <span>باكيدج</span>
+                            {typeCounts && (
+                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentTypeFilter === 'PACKAGE' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-700'}`}>
+                                    {typeCounts.package}
+                                </span>
+                            )}
                         </button>
                         <button
                             type="button"
@@ -809,12 +889,17 @@ export default function StageStudentsPage() {
                                 setStudentTypeFilter('PRIVATE');
                                 setPage(1);
                             }}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${studentTypeFilter === 'PRIVATE'
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${studentTypeFilter === 'PRIVATE'
                                     ? 'bg-purple-600 text-white shadow-xs'
                                     : 'text-gray-500 hover:text-purple-700'
                                 }`}
                         >
-                            برايفت
+                            <span>برايفت</span>
+                            {typeCounts && (
+                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentTypeFilter === 'PRIVATE' ? 'bg-white/20 text-white' : 'bg-purple-100 text-purple-700'}`}>
+                                    {typeCounts.private}
+                                </span>
+                            )}
                         </button>
                         <button
                             type="button"
@@ -822,12 +907,17 @@ export default function StageStudentsPage() {
                                 setStudentTypeFilter('BOTH');
                                 setPage(1);
                             }}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${studentTypeFilter === 'BOTH'
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${studentTypeFilter === 'BOTH'
                                     ? 'bg-indigo-600 text-white shadow-xs'
                                     : 'text-gray-500 hover:text-indigo-700'
                                 }`}
                         >
-                            مختلط
+                            <span>باكيدج + برايفت</span>
+                            {typeCounts && (
+                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentTypeFilter === 'BOTH' ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-700'}`}>
+                                    {typeCounts.both}
+                                </span>
+                            )}
                         </button>
                     </div>
                 </div>

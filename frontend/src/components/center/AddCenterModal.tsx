@@ -59,8 +59,9 @@ export function AddCenterModal() {
   const createMutation = useMutation({
     mutationFn: onboardCenter,
     onSuccess: () => {
-      toast.success('تم إنشاء السنتر وحساب الإدارة بنجاح 🎉');
+      toast.success('تم إنشاء السنتر وحساب الإدارة بفترة تجريبية 7 أيام 🎉');
       queryClient.invalidateQueries({ queryKey: ['admin-tenants'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
       form.reset();
       setOpen(false);
     },

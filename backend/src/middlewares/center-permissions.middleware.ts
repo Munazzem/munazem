@@ -47,7 +47,22 @@ export const requireCenterPermission = (...requiredPermissions: PermissionKey[])
                     throw ForbiddenException({ message: 'لم يتم تحديد صلاحيات لهذا المشرف' });
                 }
 
-                const hasAll = requiredPermissions.every(p => perms![p] === true);
+                (req as any).supervisorPermissions = perms;
+
+                const hasAll = requiredPermissions.every((p) => {
+                    if (p === 'canViewFinancials') {
+                        return Boolean(
+                            perms!.canViewFinancials ||
+                                perms!.canViewOwnTreasury ||
+                                perms!.canViewAllFinancials ||
+                                perms!.canRecordPayments
+                        );
+                    }
+                    if (p === 'canManageAffairs') {
+                        return Boolean(perms!.canManageAffairs || perms!.canManageStudents);
+                    }
+                    return perms![p] === true;
+                });
                 if (!hasAll) {
                     throw ForbiddenException({ message: 'ليس لديك الصلاحيات الكافية لهذا الإجراء' });
                 }

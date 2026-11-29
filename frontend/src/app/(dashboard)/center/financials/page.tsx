@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useDebounce } from '@/lib/hooks/use-debounce';
 import { toast } from 'sonner';
 import {
@@ -52,6 +52,9 @@ import {
     updateCenterTransaction,
     deleteCenterTransaction,
     batchDeleteCenterTransactions,
+    fetchCenterAssistantTreasuries,
+    settleCenterAssistantTreasury,
+    recordCenterExpense,
 } from '@/lib/api/centers';
 import {
     ICenterFinancialSummary,
@@ -65,9 +68,19 @@ import {
     ICenterTransaction,
     IDailyTallyReport,
     IMonthlyTallyReport,
+    IAssistantTreasuriesResponse,
+    IAssistantTreasurySummary,
     ICenter,
 } from '@/types/center.types';
 import { BranchSwitcher } from '@/components/center/BranchSwitcher';
+import { useAuthStore } from '@/lib/store/auth.store';
+import {
+    getCairoDateString,
+    getCairoYearMonth,
+    getTransactionDisplayDate,
+    formatArabicDate,
+    formatArabicTime,
+} from '@/lib/utils/formatters';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -80,7 +93,7 @@ import {
     DialogDescription,
     DialogFooter,
 } from '@/components/ui/dialog';
-import { printHtmlContent } from '@/lib/utils/print';
+import { printHtmlContent, isMobileDevice } from '@/lib/utils/print';
 import { cn } from '@/lib/utils';
 
 const MONTHS_AR = [
@@ -91,8 +104,18 @@ const MONTHS_AR = [
 export default function CenterFinancialsPage() {
     const queryClient = useQueryClient();
 
+    // Device detection (defer to client effect to prevent SSR hydration mismatch)
+    const [isMobile, setIsMobile] = useState(false);
+
+    useEffect(() => {
+        const updateDevice = () => setIsMobile(isMobileDevice());
+        updateDevice();
+        window.addEventListener('resize', updateDevice);
+        return () => window.removeEventListener('resize', updateDevice);
+    }, []);
+
     // Active View Tab
-    const [activeTab, setActiveTab] = useState<'daily' | 'monthly' | 'transactions' | 'teachers'>('daily');
+    const [activeTab, setActiveTab] = useState<'daily' | 'monthly' | 'transactions' | 'treasuries' | 'teachers'>('daily');
 
     // Tabs Horizontal Scroll Controls
     const tabsContainerRef = useRef<HTMLDivElement>(null);
@@ -142,6 +165,38 @@ export default function CenterFinancialsPage() {
         el.scrollBy({ left: 200, behavior: 'smooth' });
     };
 
+    // ── Permissions ─────────────────────────────────────────────────────────
+    const user = useAuthStore((s) => s.user);
+    const isOwner = user?.role === 'centerOwner' || user?.role === 'superAdmin';
+    const canViewAllFinancials = isOwner || Boolean(user?.supervisorPermissions?.canViewAllFinancials);
+    const canViewFinancials =
+        isOwner ||
+        Boolean(
+            user?.supervisorPermissions?.canViewFinancials ||
+                user?.supervisorPermissions?.canViewOwnTreasury ||
+                user?.supervisorPermissions?.canViewAllFinancials ||
+                user?.supervisorPermissions?.canRecordPayments
+        );
+    const canManageExpenses = isOwner || Boolean(user?.supervisorPermissions?.canManageExpenses);
+    const canEditDeleteTx = isOwner || Boolean(user?.supervisorPermissions?.canEditDeleteTransactions);
+
+    // ── Assistant Treasuries & Settlement State ──────────────────────────────
+    const { data: treasuriesData, isLoading: loadingTreasuries } = useQuery<IAssistantTreasuriesResponse>({
+        queryKey: ['center', 'assistant-treasuries'],
+        queryFn: fetchCenterAssistantTreasuries,
+        enabled: canViewFinancials,
+    });
+
+    const [settleModalAssistant, setSettleModalAssistant] = useState<IAssistantTreasurySummary | null>(null);
+    const [settleDeliveredAmount, setSettleDeliveredAmount] = useState('');
+    const [settlePaymentMethod, setSettlePaymentMethod] = useState<'CASH' | 'INSTAPAY' | 'VODAFONE_CASH' | 'BANK_TRANSFER' | 'MIXED'>('CASH');
+    const [settleNotes, setSettleNotes] = useState('');
+
+    const [isExpenseOpen, setIsExpenseOpen] = useState(false);
+    const [expenseAmount, setExpenseAmount] = useState('');
+    const [expenseDescription, setExpenseDescription] = useState('');
+    const [txCreatedBy, setTxCreatedBy] = useState('');
+
     // ── Centers for Branding Print ──────────────────────────────────────────
     const { data: centers = [] } = useQuery<ICenter[]>({
         queryKey: ['center', 'my-centers'],
@@ -150,7 +205,7 @@ export default function CenterFinancialsPage() {
     const centerName = centers[0]?.name || 'سنتر تعليمي';
 
     // ── Tab 1: Daily Tally State ────────────────────────────────────────────
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getCairoDateString();
     const [dailyDate, setDailyDate] = useState(todayStr);
 
     const {
@@ -160,11 +215,11 @@ export default function CenterFinancialsPage() {
     } = useQuery<IDailyTallyReport>({
         queryKey: ['center', 'daily-tally', dailyDate],
         queryFn: () => fetchCenterDailyTally(dailyDate),
+        enabled: canViewFinancials,
     });
 
     // ── Tab 2: Monthly Tally State ──────────────────────────────────────────
-    const currentYear = new Date().getFullYear();
-    const currentMonth = new Date().getMonth() + 1;
+    const { year: currentYear, month: currentMonth } = getCairoYearMonth();
     const [selectedYear, setSelectedYear] = useState<number>(currentYear);
     const [selectedMonth, setSelectedMonth] = useState<number>(currentMonth);
 
@@ -175,6 +230,7 @@ export default function CenterFinancialsPage() {
     } = useQuery<IMonthlyTallyReport>({
         queryKey: ['center', 'monthly-tally', selectedYear, selectedMonth],
         queryFn: () => fetchCenterMonthlyTally(selectedYear, selectedMonth),
+        enabled: canViewFinancials,
     });
 
     // ── Tab 3: Transactions Ledger State ────────────────────────────────────
@@ -194,6 +250,7 @@ export default function CenterFinancialsPage() {
     const [editCategory, setEditCategory] = useState<'CENTER_PACKAGE' | 'CENTER_PRIVATE' | 'CENTER_COMBINED'>('CENTER_PACKAGE');
     const [editDescription, setEditDescription] = useState('');
     const [editDate, setEditDate] = useState('');
+    const [initialEditDate, setInitialEditDate] = useState('');
 
     const invalidateAllFinancialQueries = () => {
         queryClient.invalidateQueries({ queryKey: ['center', 'financials-summary'] });
@@ -201,6 +258,75 @@ export default function CenterFinancialsPage() {
         queryClient.invalidateQueries({ queryKey: ['center', 'monthly-tally'] });
         queryClient.invalidateQueries({ queryKey: ['center', 'transactions'] });
         queryClient.invalidateQueries({ queryKey: ['center', 'teacher-report'] });
+        queryClient.invalidateQueries({ queryKey: ['center', 'assistant-treasuries'] });
+    };
+
+    const settleTreasuryMutation = useMutation({
+        mutationFn: settleCenterAssistantTreasury,
+        onSuccess: () => {
+            toast.success('✅ تم استلام وتصفية عهدة المساعد بنجاح');
+            setSettleModalAssistant(null);
+            setSettleDeliveredAmount('');
+            setSettleNotes('');
+            invalidateAllFinancialQueries();
+        },
+        onError: (err: any) => {
+            toast.error(err.response?.data?.message || 'حدث خطأ أثناء تصفية خزنة المساعد');
+        },
+    });
+
+    const recordExpenseMutation = useMutation({
+        mutationFn: recordCenterExpense,
+        onSuccess: () => {
+            toast.success('✅ تم تسجيل المصروف من الخزنة بنجاح');
+            setIsExpenseOpen(false);
+            setExpenseAmount('');
+            setExpenseDescription('');
+            invalidateAllFinancialQueries();
+        },
+        onError: (err: any) => {
+            toast.error(err.response?.data?.message || 'حدث خطأ أثناء تسجيل المصروف');
+        },
+    });
+
+    const handleOpenSettleModal = (assistant: IAssistantTreasurySummary) => {
+        setSettleModalAssistant(assistant);
+        setSettleDeliveredAmount(assistant.currentBalance > 0 ? String(assistant.currentBalance) : '');
+        setSettlePaymentMethod('CASH');
+        setSettleNotes('');
+    };
+
+    const handleSubmitSettle = (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!settleModalAssistant) return;
+        const amt = Number(settleDeliveredAmount);
+        if (!amt || amt <= 0) {
+            toast.error('يرجى إدخال مبلغ مستلم أكبر من صفر');
+            return;
+        }
+        settleTreasuryMutation.mutate({
+            assistantId: settleModalAssistant.userId,
+            deliveredAmount: amt,
+            paymentMethod: settlePaymentMethod,
+            notes: settleNotes.trim() || undefined,
+        });
+    };
+
+    const handleSubmitExpense = (e: React.FormEvent) => {
+        e.preventDefault();
+        const amt = Number(expenseAmount);
+        if (!amt || amt <= 0) {
+            toast.error('يرجى إدخال قيمة مصروف صحيحة');
+            return;
+        }
+        if (!expenseDescription.trim()) {
+            toast.error('يرجى كتابة بيان/سبب المصروف');
+            return;
+        }
+        recordExpenseMutation.mutate({
+            amount: amt,
+            description: expenseDescription.trim(),
+        });
     };
 
     const updateTxMutation = useMutation({
@@ -246,11 +372,9 @@ export default function CenterFinancialsPage() {
         setEditPaidAmount(String(tx.paidAmount || 0));
         setEditCategory((tx.category as any) || 'CENTER_PACKAGE');
         setEditDescription(tx.description || '');
-        setEditDate(
-            tx.date
-                ? new Date(tx.date).toISOString().split('T')[0]
-                : new Date().toISOString().split('T')[0]
-        );
+        const resolvedDateStr = tx.date ? getCairoDateString(tx.date) : getCairoDateString();
+        setEditDate(resolvedDateStr);
+        setInitialEditDate(resolvedDateStr);
     };
 
     const handleDeleteSingleTx = (tx: ICenterTransaction) => {
@@ -287,16 +411,18 @@ export default function CenterFinancialsPage() {
         isLoading: loadingTx,
         refetch: refetchTx,
     } = useQuery({
-        queryKey: ['center', 'transactions', txSearch, txCategory, txTeacherId, txStartDate, txEndDate, txPage],
+        queryKey: ['center', 'transactions', txSearch, txCategory, txTeacherId, txCreatedBy, txStartDate, txEndDate, txPage],
         queryFn: () => fetchCenterTransactions({
             search: txSearch || undefined,
             category: txCategory || undefined,
             centerTeacherId: txTeacherId || undefined,
+            createdBy: txCreatedBy || undefined,
             startDate: txStartDate || undefined,
             endDate: txEndDate || undefined,
             page: txPage,
             limit: 25,
         }),
+        enabled: canViewFinancials,
     });
 
     // ── Tab 4: Teacher Reports State ────────────────────────────────────────
@@ -312,13 +438,14 @@ export default function CenterFinancialsPage() {
     const { data: teacherReport, isLoading: loadingTeacherReport } = useQuery<ITeacherFinancialReport>({
         queryKey: ['center', 'teacher-report', selectedTeacherId, teacherStartDate, teacherEndDate],
         queryFn: () => fetchTeacherFinancialReport(selectedTeacherId, teacherStartDate || undefined, teacherEndDate || undefined),
-        enabled: selectedTeacherId !== 'ALL' && !!selectedTeacherId,
+        enabled: canViewFinancials && selectedTeacherId !== 'ALL' && !!selectedTeacherId,
     });
 
     // Overall summary for KPI header
     const { data: summary } = useQuery<ICenterFinancialSummary>({
         queryKey: ['center', 'financials-summary'],
         queryFn: () => fetchCenterFinancialSummary(),
+        enabled: canViewFinancials,
     });
 
     // ── Payment Form Modal State ────────────────────────────────────────────
@@ -332,7 +459,6 @@ export default function CenterFinancialsPage() {
     const [originalAmount, setOriginalAmount] = useState('');
     const [discountAmount, setDiscountAmount] = useState('0');
     const [paidAmount, setPaidAmount] = useState('');
-    const [paymentDate, setPaymentDate] = useState(todayStr);
     const [description, setDescription] = useState('');
 
     const { data: packages = [] } = useQuery<ICenterPackage[]>({
@@ -345,11 +471,13 @@ export default function CenterFinancialsPage() {
         queryFn: () => fetchCenterGroups({ isActive: true }),
     });
 
-    const debouncedStudentSearch = useDebounce(studentSearch, 350);
-    const { data: searchedStudentsData } = useQuery({
-        queryKey: ['center', 'students', 'search', debouncedStudentSearch],
-        queryFn: () => fetchCenterStudents({ search: debouncedStudentSearch, limit: 8 }),
-        enabled: debouncedStudentSearch.trim().length >= 2,
+    const debouncedStudentSearch = useDebounce(studentSearch, 200);
+    const trimmedStudentSearch = debouncedStudentSearch.trim();
+    const { data: searchedStudentsData, isFetching: isSearchingStudents } = useQuery({
+        queryKey: ['center', 'students', 'search', trimmedStudentSearch],
+        queryFn: () => fetchCenterStudents({ search: trimmedStudentSearch, limit: 30 }),
+        enabled: trimmedStudentSearch.length >= 1 && !selectedStudentId,
+        placeholderData: keepPreviousData,
     });
     const studentOptions = searchedStudentsData?.data || [];
 
@@ -451,7 +579,7 @@ export default function CenterFinancialsPage() {
             queryClient.invalidateQueries({ queryKey: ['center', 'transactions'] });
             queryClient.invalidateQueries({ queryKey: ['center', 'teacher-report'] });
             handleClosePayment();
-            if (res) {
+            if (res && !isMobileDevice()) {
                 printReceipt(centerName, res);
             }
         },
@@ -519,7 +647,7 @@ export default function CenterFinancialsPage() {
             paidAmount: paid,
             remainingAmount: remaining,
             description: description.trim() || undefined,
-            date: paymentDate,
+            date: new Date().toISOString(),
         };
 
         paymentMutation.mutate(payload);
@@ -531,7 +659,7 @@ export default function CenterFinancialsPage() {
         const rowsHtml = (dailyTally.transactions || []).map((tx, idx) => `
             <tr>
                 <td style="padding: 7px; border: 1px solid #cbd5e1; text-align: center; font-size: 11px;">${idx + 1}</td>
-                <td style="padding: 7px; border: 1px solid #cbd5e1; font-size: 10px; font-family: monospace;">${new Date(tx.date || tx.createdAt || '').toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}</td>
+                <td style="padding: 7px; border: 1px solid #cbd5e1; font-size: 10px; font-family: monospace;">${formatArabicTime(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}</td>
                 <td style="padding: 7px; border: 1px solid #cbd5e1; font-size: 11px; font-weight: bold;">
                     ${tx.studentName || 'طالب'}
                     ${tx.studentCode ? `<div style="font-size: 9px; color: #64748b; font-family: monospace;">كود: ${tx.studentCode}</div>` : ''}
@@ -579,7 +707,7 @@ export default function CenterFinancialsPage() {
                 </div>
                 <div style="text-align: left;">
                     <div class="badge">تاريخ الجرد: ${dailyTally.date}</div>
-                    <div style="font-size: 10px; color: #64748b; margin-top: 3px;">وقت الطباعة: ${new Date().toLocaleTimeString('ar-EG')}</div>
+                    <div style="font-size: 10px; color: #64748b; margin-top: 3px;">وقت الطباعة: ${formatArabicTime(new Date())}</div>
                 </div>
             </div>
 
@@ -687,7 +815,7 @@ export default function CenterFinancialsPage() {
                 </div>
                 <div style="text-align: left;">
                     <div class="badge">الفترة: شهر ${monthName} ${monthlyTally.year}</div>
-                    <div style="font-size: 10px; color: #64748b; margin-top: 3px;">تاريخ الاستخراج: ${new Date().toLocaleDateString('ar-EG')}</div>
+                    <div style="font-size: 10px; color: #64748b; margin-top: 3px;">تاريخ الاستخراج: ${formatArabicDate(new Date())}</div>
                 </div>
             </div>
 
@@ -772,7 +900,7 @@ export default function CenterFinancialsPage() {
                 <div class="subtitle">إيصال سداد نقدي رسمي بالخزينة</div>
                 <div class="row">
                     <span style="color: #64748b;">التاريخ:</span>
-                    <span>${new Date(tx.date || tx.createdAt || '').toLocaleDateString('ar-EG')} - ${new Date(tx.date || tx.createdAt || '').toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}</span>
+                    <span>${formatArabicDate(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)} - ${formatArabicTime(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}</span>
                 </div>
                 <div class="divider"></div>
                 <div class="row">
@@ -826,6 +954,17 @@ export default function CenterFinancialsPage() {
                 </div>
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 w-full sm:w-auto shrink-0">
                     <BranchSwitcher />
+                    {canManageExpenses && (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setIsExpenseOpen(true)}
+                            className="border-rose-200 text-rose-700 hover:bg-rose-50 gap-2 rounded-xl font-bold text-xs sm:text-sm h-10 px-4 w-full sm:w-auto"
+                        >
+                            <ArrowDownRight className="h-4 w-4 shrink-0" />
+                            <span>تسجيل مصروف</span>
+                        </Button>
+                    )}
                     <Button
                         onClick={handleOpenPayment}
                         className="bg-primary hover:bg-primary/95 text-white gap-2 rounded-xl shadow-md shadow-primary/20 font-bold text-xs sm:text-sm h-10 px-4 w-full sm:w-auto"
@@ -836,7 +975,53 @@ export default function CenterFinancialsPage() {
                 </div>
             </div>
 
-            {/* Overall KPI Quick Bar */}
+            {/* Personal Treasury Banner for Scoped Assistants */}
+            {treasuriesData?.isScopedToOwnOnly && treasuriesData.myTreasury && (
+                <div className="bg-gradient-to-l from-indigo-50 via-white to-indigo-50/40 border-2 border-indigo-200 p-4 sm:p-5 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3.5">
+                        <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                            <Wallet className="w-6 h-6" />
+                        </div>
+                        <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <h2 className="text-base sm:text-lg font-black text-gray-900">
+                                    خزنتي وعهدتي الشخصية — {treasuriesData.myTreasury.name}
+                                </h2>
+                                <Badge className="bg-indigo-600 text-white text-[11px] font-bold">
+                                    خزنة مستقلة
+                                </Badge>
+                            </div>
+                            <p className="text-xs text-gray-600 mt-1">
+                                المعروض أدناه هو معاملاتك ومقبوضاتك الشخصية فقط حتى يتم تسليم وتصفية العهدة مع إدارة السنتر.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0">
+                        <div className="bg-white p-2.5 sm:p-3 rounded-xl border border-gray-200 text-center">
+                            <span className="text-[10px] font-bold text-gray-500 block">إجمالي ما حصّلته</span>
+                            <span className="text-sm sm:text-base font-black text-emerald-700 font-mono">
+                                {treasuriesData.myTreasury.totalIncome.toLocaleString()} ج
+                            </span>
+                        </div>
+                        <div className="bg-white p-2.5 sm:p-3 rounded-xl border border-gray-200 text-center">
+                            <span className="text-[10px] font-bold text-gray-500 block">المسلّم للسنتر</span>
+                            <span className="text-sm sm:text-base font-black text-blue-700 font-mono">
+                                {treasuriesData.myTreasury.totalSettled.toLocaleString()} ج
+                            </span>
+                        </div>
+                        <div className="bg-amber-50 p-2.5 sm:p-3 rounded-xl border-2 border-amber-300 text-center">
+                            <span className="text-[10px] font-black text-amber-900 block">الرصيد في عهدتي الآن</span>
+                            <span className="text-sm sm:text-base font-black text-rose-700 font-mono">
+                                {treasuriesData.myTreasury.currentBalance.toLocaleString()} ج
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Overall KPI Quick Bar (Owner / Full Financials Only) */}
+            {canViewAllFinancials && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
                     <span className="text-xs font-bold text-gray-400">إجمالي الإيرادات المحصلة</span>
@@ -879,6 +1064,7 @@ export default function CenterFinancialsPage() {
                     </div>
                 </div>
             </div>
+            )}
 
             {/* Main Tabs Navigation */}
             <Tabs value={activeTab} onValueChange={(val: any) => setActiveTab(val)} className="space-y-6">
@@ -918,28 +1104,40 @@ export default function CenterFinancialsPage() {
                             </TabsTrigger>
 
                             <TabsTrigger
-                                value="monthly"
+                                value="treasuries"
                                 className="rounded-lg font-bold text-xs py-2 px-3 sm:px-4 data-[state=active]:bg-white data-[state=active]:text-primary data-[state=active]:shadow-sm gap-2 shrink-0 whitespace-nowrap"
                             >
-                                <FileText className="h-4 w-4" />
-                                الجرد الشهري (التقفيل المالي)
+                                <Wallet className="h-4 w-4" />
+                                {canViewAllFinancials ? 'خزن المساعدين والعُهد' : 'خزنتي وسجل التوريد'}
                             </TabsTrigger>
 
-                            <TabsTrigger
-                                value="transactions"
-                                className="rounded-lg font-bold text-xs py-2 px-3 sm:px-4 data-[state=active]:bg-white data-[state=active]:text-primary data-[state=active]:shadow-sm gap-2 shrink-0 whitespace-nowrap"
-                            >
-                                <History className="h-4 w-4" />
-                                سجل كافة المعاملات
-                            </TabsTrigger>
+                            {canViewAllFinancials && (
+                                <>
+                                    <TabsTrigger
+                                        value="monthly"
+                                        className="rounded-lg font-bold text-xs py-2 px-3 sm:px-4 data-[state=active]:bg-white data-[state=active]:text-primary data-[state=active]:shadow-sm gap-2 shrink-0 whitespace-nowrap"
+                                    >
+                                        <FileText className="h-4 w-4" />
+                                        الجرد الشهري (التقفيل المالي)
+                                    </TabsTrigger>
 
-                            <TabsTrigger
-                                value="teachers"
-                                className="rounded-lg font-bold text-xs py-2 px-3 sm:px-4 data-[state=active]:bg-white data-[state=active]:text-primary data-[state=active]:shadow-sm gap-2 shrink-0 whitespace-nowrap"
-                            >
-                                <GraduationCap className="h-4 w-4" />
-                                كشف حساب المدرسين
-                            </TabsTrigger>
+                                    <TabsTrigger
+                                        value="transactions"
+                                        className="rounded-lg font-bold text-xs py-2 px-3 sm:px-4 data-[state=active]:bg-white data-[state=active]:text-primary data-[state=active]:shadow-sm gap-2 shrink-0 whitespace-nowrap"
+                                    >
+                                        <History className="h-4 w-4" />
+                                        سجل كافة المعاملات
+                                    </TabsTrigger>
+
+                                    <TabsTrigger
+                                        value="teachers"
+                                        className="rounded-lg font-bold text-xs py-2 px-3 sm:px-4 data-[state=active]:bg-white data-[state=active]:text-primary data-[state=active]:shadow-sm gap-2 shrink-0 whitespace-nowrap"
+                                    >
+                                        <GraduationCap className="h-4 w-4" />
+                                        كشف حساب المدرسين
+                                    </TabsTrigger>
+                                </>
+                            )}
                         </TabsList>
                     </div>
 
@@ -996,9 +1194,7 @@ export default function CenterFinancialsPage() {
                                         <button
                                             type="button"
                                             onClick={() => {
-                                                const y = new Date();
-                                                y.setDate(y.getDate() - 1);
-                                                setDailyDate(y.toISOString().split('T')[0]);
+                                                setDailyDate(getCairoDateString(Date.now() - 86400000));
                                             }}
                                             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                                                 dailyDate !== todayStr ? 'bg-white shadow-sm text-primary font-black' : 'text-gray-600 hover:text-gray-900'
@@ -1177,7 +1373,7 @@ export default function CenterFinancialsPage() {
                                                             <div className="flex items-center justify-between text-xs text-gray-500">
                                                                 <span>{tx.description || (tx.centerTeacherId ? `مدرس: ${tx.centerTeacherId.name}` : '—')}</span>
                                                                 <span className="font-mono text-[11px] text-gray-400">
-                                                                    {new Date(tx.date || tx.createdAt || '').toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}
+                                                                    {formatArabicTime(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}
                                                                 </span>
                                                             </div>
                                                             <div className="grid grid-cols-3 gap-2 bg-gray-50/80 p-2 rounded-lg text-center text-xs">
@@ -1285,7 +1481,7 @@ export default function CenterFinancialsPage() {
                                                                         {idx + 1}
                                                                     </td>
                                                                     <td className="py-3 px-3 font-mono text-[11px] text-gray-500">
-                                                                        {new Date(tx.date || tx.createdAt || '').toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}
+                                                                        {formatArabicTime(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}
                                                                     </td>
                                                                     <td className="py-3 px-3">
                                                                         <div className="font-bold text-gray-900">{tx.studentName || 'طالب'}</div>
@@ -1753,7 +1949,7 @@ export default function CenterFinancialsPage() {
                                                                     )}
                                                                 </div>
                                                                 <div className="text-[10px] text-gray-400 font-mono">
-                                                                    {new Date(tx.date || tx.createdAt).toLocaleDateString('ar-EG')} • {new Date(tx.date || tx.createdAt).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}
+                                                                    {formatArabicDate(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)} • {formatArabicTime(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}
                                                                 </div>
                                                             </div>
                                                         </div>
@@ -1881,8 +2077,8 @@ export default function CenterFinancialsPage() {
                                                                 )}
                                                             </td>
                                                             <td className="py-3 px-3 font-mono text-[11px] text-gray-500">
-                                                                <div>{new Date(tx.date || tx.createdAt).toLocaleDateString('ar-EG')}</div>
-                                                                <div className="text-[10px] text-gray-400">{new Date(tx.date || tx.createdAt).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}</div>
+                                                                <div>{formatArabicDate(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}</div>
+                                                                <div className="text-[10px] text-gray-400">{formatArabicTime(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}</div>
                                                             </td>
                                                             <td className="py-3 px-3">
                                                                 <div className="flex items-center gap-2">
@@ -2084,7 +2280,7 @@ export default function CenterFinancialsPage() {
                                                 <div key={tx._id} className="bg-white p-3.5 rounded-xl border border-gray-100 shadow-xs space-y-2">
                                                     <div className="flex items-center justify-between">
                                                         <span className="font-bold text-gray-900 text-sm">{tx.studentName || 'طالب'}</span>
-                                                        <span className="text-[11px] text-gray-400 font-mono">{new Date(tx.date).toLocaleDateString('ar-EG')}</span>
+                                                        <span className="text-[11px] text-gray-400 font-mono">{formatArabicDate(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)} • {formatArabicTime(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}</span>
                                                     </div>
                                                     <div className="grid grid-cols-3 gap-2 bg-gray-50/80 p-2 rounded-lg text-center text-xs">
                                                         <div>
@@ -2146,7 +2342,8 @@ export default function CenterFinancialsPage() {
                                                                 {tx.remainingAmount} ج.م
                                                             </td>
                                                             <td className="py-3 px-4 text-gray-400 font-medium">
-                                                                {new Date(tx.date).toLocaleDateString('ar-EG')}
+                                                                <div>{formatArabicDate(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}</div>
+                                                                <div className="text-[10px] text-gray-400 font-mono">{formatArabicTime(getTransactionDisplayDate(tx) || tx.date || tx.createdAt)}</div>
                                                             </td>
                                                             <td className="py-3 px-4 text-center">
                                                                 <Button
@@ -2170,7 +2367,407 @@ export default function CenterFinancialsPage() {
                         )}
                     </div>
                 </TabsContent>
+
+                {/* ══════════════════════════════════════════════════════════════════
+                    TAB 5: خزن المساعدين والعُهد (Assistant Treasuries & Settlements)
+                ══════════════════════════════════════════════════════════════════ */}
+                <TabsContent value="treasuries" className="space-y-6 mt-0">
+                    <div className="bg-white rounded-2xl border border-gray-100 p-5 sm:p-6 shadow-sm space-y-6">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-100">
+                            <div>
+                                <h2 className="text-lg font-black text-gray-900 flex items-center gap-2">
+                                    <Wallet className="h-5 w-5 text-primary" />
+                                    {treasuriesData?.isScopedToOwnOnly
+                                        ? 'خزنتي الشخصية وسجل تسليم العهدة'
+                                        : 'خزن المساعدين والمحاسبة على العُهد'}
+                                </h2>
+                                <p className="text-xs text-gray-500 mt-1">
+                                    {treasuriesData?.isScopedToOwnOnly
+                                        ? 'متابعة إجمالي ما حصّلته وما صرفته والرصيد المتبقي في عهدتك وسجل توريداتك السابقة.'
+                                        : 'لكل مساعد خزنة مستقلة — راجع ما حصّله وما صرفه كل مساعد واستلم منه العهدة بتوثيق كامل.'}
+                                </p>
+                            </div>
+                        </div>
+
+                        {loadingTreasuries ? (
+                            <div className="py-14 text-center text-gray-400">
+                                <Loader2 className="h-7 w-7 animate-spin mx-auto mb-2 text-primary" />
+                                جاري تحميل خزن المساعدين...
+                            </div>
+                        ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                {(treasuriesData?.treasuries || []).map((t) => (
+                                    <div
+                                        key={t.userId}
+                                        className={`rounded-2xl border-2 p-5 flex flex-col justify-between gap-4 transition-all ${
+                                            t.isOwner
+                                                ? 'bg-primary/5 border-primary/25'
+                                                : t.currentBalance > 0
+                                                ? 'bg-amber-50/40 border-amber-300'
+                                                : 'bg-white border-gray-100'
+                                        }`}
+                                    >
+                                        <div className="space-y-3">
+                                            <div className="flex items-start justify-between gap-2">
+                                                <div>
+                                                    <div className="flex items-center gap-2">
+                                                        <h3 className="text-base font-black text-gray-900">{t.name}</h3>
+                                                        <Badge
+                                                            variant="outline"
+                                                            className={
+                                                                t.isOwner
+                                                                    ? 'bg-primary text-white border-primary text-[10px]'
+                                                                    : 'bg-white text-gray-700 text-[10px]'
+                                                            }
+                                                        >
+                                                            {t.isOwner ? 'صاحب السنتر' : 'خزنة مساعد'}
+                                                        </Badge>
+                                                    </div>
+                                                    {t.phone && (
+                                                        <p className="text-xs text-gray-400 font-mono mt-0.5">{t.phone}</p>
+                                                    )}
+                                                </div>
+
+                                                <Badge
+                                                    variant="outline"
+                                                    className="bg-white text-gray-600 border-gray-200 text-[10px] font-bold"
+                                                >
+                                                    {t.transactionCount} حركة
+                                                </Badge>
+                                            </div>
+
+                                            {/* Current Drawer Balance Box */}
+                                            <div
+                                                className={`p-3.5 rounded-xl border ${
+                                                    t.isOwner
+                                                        ? 'bg-white border-primary/20'
+                                                        : t.currentBalance > 0
+                                                        ? 'bg-amber-100/80 border-amber-300'
+                                                        : 'bg-emerald-50 border-emerald-200'
+                                                }`}
+                                            >
+                                                <span className="text-[11px] font-bold text-gray-600 block">
+                                                    {t.isOwner
+                                                        ? 'صافي التحصيل المباشر لصاحب السنتر'
+                                                        : 'الرصيد الحالي في عهدة المساعد (غير مسلّم)'}
+                                                </span>
+                                                <div className="text-2xl font-black text-gray-900 font-mono mt-1">
+                                                    {t.currentBalance.toLocaleString()} ج.م
+                                                </div>
+                                            </div>
+
+                                            {/* Breakdown Numbers */}
+                                            <div className="grid grid-cols-3 gap-2 text-center text-xs bg-white p-2.5 rounded-xl border border-gray-100">
+                                                <div>
+                                                    <span className="text-[10px] text-gray-400 block">إجمالي المحصّل</span>
+                                                    <span className="font-black text-emerald-700 font-mono">
+                                                        {t.totalIncome.toLocaleString()} ج
+                                                    </span>
+                                                </div>
+                                                <div>
+                                                    <span className="text-[10px] text-gray-400 block">المصروفات</span>
+                                                    <span className="font-bold text-rose-600 font-mono">
+                                                        {t.totalExpenses.toLocaleString()} ج
+                                                    </span>
+                                                </div>
+                                                <div>
+                                                    <span className="text-[10px] text-gray-400 block">تم توريده</span>
+                                                    <span className="font-bold text-blue-700 font-mono">
+                                                        {t.totalSettled.toLocaleString()} ج
+                                                    </span>
+                                                </div>
+                                            </div>
+
+                                            <div className="flex items-center justify-between text-[11px] text-gray-500 px-1">
+                                                <span>تحصيل اليوم: <strong className="text-emerald-700">{t.todayIncome} ج</strong></span>
+                                                {t.lastSettledAt && (
+                                                    <span>
+                                                        آخر تصفية:{' '}
+                                                        {new Date(t.lastSettledAt).toLocaleDateString('ar-EG')}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {/* Actions */}
+                                        <div className="pt-3 border-t border-gray-200/60 flex flex-wrap items-center gap-2">
+                                            {canViewAllFinancials ? (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    onClick={() => {
+                                                        setTxCreatedBy(t.userId);
+                                                        setTxPage(1);
+                                                        setActiveTab('transactions');
+                                                    }}
+                                                    className="flex-1 h-9 rounded-xl text-xs font-bold bg-white"
+                                                >
+                                                    معاينة المعاملات
+                                                </Button>
+                                            ) : (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    onClick={() => setActiveTab('daily')}
+                                                    className="flex-1 h-9 rounded-xl text-xs font-bold bg-white"
+                                                >
+                                                    عرض جردي اليومي
+                                                </Button>
+                                            )}
+
+                                            {isOwner && !t.isOwner && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    onClick={() => handleOpenSettleModal(t)}
+                                                    className="flex-1 h-9 rounded-xl text-xs font-black bg-amber-600 hover:bg-amber-700 text-white"
+                                                >
+                                                    استلام وتصفية الخزنة
+                                                </Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        {/* Settlements Audit Log */}
+                        <div className="pt-6 border-t border-gray-100 space-y-3">
+                            <h3 className="text-base font-black text-gray-900">
+                                سجل استلام وتصفية خزن المساعدين ({treasuriesData?.settlements?.length || 0})
+                            </h3>
+
+                            {!treasuriesData?.settlements || treasuriesData.settlements.length === 0 ? (
+                                <div className="p-8 text-center text-xs text-gray-400 bg-gray-50/50 rounded-xl border border-dashed border-gray-200">
+                                    لا توجد عمليات تصفية أو استلام خزن مسجلة حتى الآن.
+                                </div>
+                            ) : (
+                                <div className="overflow-x-auto rounded-xl border border-gray-100">
+                                    <table className="w-full text-right text-xs">
+                                        <thead className="bg-gray-50 text-gray-500 font-bold border-b border-gray-100">
+                                            <tr>
+                                                <th className="py-3 px-4">التاريخ والوقت</th>
+                                                <th className="py-3 px-4">المساعد</th>
+                                                <th className="py-3 px-4">المستلم</th>
+                                                <th className="py-3 px-4 text-center">المتوقع بالخزنة</th>
+                                                <th className="py-3 px-4 text-center">المبلغ المستلم فعلياً</th>
+                                                <th className="py-3 px-4 text-center">المتبقي / الفرق</th>
+                                                <th className="py-3 px-4">ملاحظات</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100">
+                                            {treasuriesData.settlements.map((s) => {
+                                                const assistantName =
+                                                    typeof s.assistantId === 'object'
+                                                        ? s.assistantId?.name
+                                                        : 'مساعد';
+                                                const receiverName =
+                                                    typeof s.receivedBy === 'object'
+                                                        ? s.receivedBy?.name
+                                                        : 'الإدارة';
+                                                return (
+                                                    <tr key={s._id} className="hover:bg-gray-50/60">
+                                                        <td className="py-3 px-4 font-mono text-gray-600">
+                                                            {new Date(s.settledAt).toLocaleString('ar-EG', {
+                                                                dateStyle: 'short',
+                                                                timeStyle: 'short',
+                                                            })}
+                                                        </td>
+                                                        <td className="py-3 px-4 font-black text-gray-900">
+                                                            {assistantName}
+                                                        </td>
+                                                        <td className="py-3 px-4 font-bold text-gray-600">
+                                                            {receiverName}
+                                                        </td>
+                                                        <td className="py-3 px-4 text-center font-mono font-bold text-gray-700">
+                                                            {s.expectedAmount.toLocaleString()} ج.م
+                                                        </td>
+                                                        <td className="py-3 px-4 text-center font-mono font-black text-emerald-700">
+                                                            {s.deliveredAmount.toLocaleString()} ج.م
+                                                        </td>
+                                                        <td className="py-3 px-4 text-center font-mono font-bold">
+                                                            {s.differenceAmount > 0 ? (
+                                                                <span className="text-amber-700">
+                                                                    متبقي في عهدته {s.differenceAmount} ج
+                                                                </span>
+                                                            ) : s.differenceAmount < 0 ? (
+                                                                <span className="text-blue-700">
+                                                                    زيادة {Math.abs(s.differenceAmount)} ج
+                                                                </span>
+                                                            ) : (
+                                                                <span className="text-emerald-700">تصفية كاملة ✓</span>
+                                                            )}
+                                                        </td>
+                                                        <td className="py-3 px-4 text-gray-500">
+                                                            {s.notes || '—'}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </TabsContent>
             </Tabs>
+
+            {/* ── Settle Assistant Treasury Dialog ────────────────────────────── */}
+            <Dialog open={!!settleModalAssistant} onOpenChange={(open) => !open && setSettleModalAssistant(null)}>
+                <DialogContent className="sm:max-w-md text-right font-sans" dir="rtl">
+                    <DialogHeader>
+                        <DialogTitle className="text-base sm:text-lg font-black text-gray-900">
+                            استلام وتصفية خزنة المساعد: {settleModalAssistant?.name}
+                        </DialogTitle>
+                    </DialogHeader>
+
+                    {settleModalAssistant && (
+                        <form onSubmit={handleSubmitSettle} className="space-y-4 py-2">
+                            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1 text-xs">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-gray-600 font-bold">الرصيد المحسوب في عهدته الآن:</span>
+                                    <span className="text-base font-black text-amber-900 font-mono">
+                                        {settleModalAssistant.currentBalance.toLocaleString()} ج.م
+                                    </span>
+                                </div>
+                                <div className="text-[11px] text-gray-500">
+                                    إجمالي المحصّل ({settleModalAssistant.totalIncome} ج) — المصروفات ({settleModalAssistant.totalExpenses} ج) — المورّد سابقاً ({settleModalAssistant.totalSettled} ج)
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="text-xs font-bold text-gray-700 block mb-1">
+                                    المبلغ المستلم فعلياً من المساعد (ج.م) *
+                                </label>
+                                <Input
+                                    type="number"
+                                    min="1"
+                                    step="any"
+                                    value={settleDeliveredAmount}
+                                    onChange={(e) => setSettleDeliveredAmount(e.target.value)}
+                                    placeholder="أدخل المبلغ المستلم..."
+                                    className="rounded-xl font-bold"
+                                    required
+                                    autoFocus
+                                />
+                                {Number(settleDeliveredAmount) > 0 && (
+                                    <p className="text-[11px] font-bold text-gray-500 mt-1">
+                                        الرصيد المتبقي في عهدة المساعد بعد هذا الاستلام:{' '}
+                                        <strong className="text-amber-700">
+                                            {settleModalAssistant.currentBalance - Number(settleDeliveredAmount)} ج.م
+                                        </strong>
+                                    </p>
+                                )}
+                            </div>
+
+                            <div>
+                                <label className="text-xs font-bold text-gray-700 block mb-1">طريقة الاستلام</label>
+                                <select
+                                    value={settlePaymentMethod}
+                                    onChange={(e) => setSettlePaymentMethod(e.target.value as any)}
+                                    className="w-full h-10 px-3 rounded-xl border border-gray-200 bg-white text-xs font-bold"
+                                >
+                                    <option value="CASH">نقدي (كاش)</option>
+                                    <option value="INSTAPAY">إنستا باي (InstaPay)</option>
+                                    <option value="VODAFONE_CASH">فودافون كاش / محفظة</option>
+                                    <option value="BANK_TRANSFER">تحويل بنكي</option>
+                                    <option value="MIXED">مختلط (كاش + تحويل)</option>
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="text-xs font-bold text-gray-700 block mb-1">ملاحظات التسليم (اختياري)</label>
+                                <Input
+                                    value={settleNotes}
+                                    onChange={(e) => setSettleNotes(e.target.value)}
+                                    placeholder="مثال: تقفيل وردية المساء..."
+                                    className="rounded-xl text-xs"
+                                />
+                            </div>
+
+                            <DialogFooter className="gap-2 sm:justify-start pt-2">
+                                <Button
+                                    type="submit"
+                                    disabled={settleTreasuryMutation.isPending}
+                                    className="bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl gap-2"
+                                >
+                                    {settleTreasuryMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                                    <span>تأكيد استلام المبلغ</span>
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={() => setSettleModalAssistant(null)}
+                                    className="rounded-xl"
+                                >
+                                    إلغاء
+                                </Button>
+                            </DialogFooter>
+                        </form>
+                    )}
+                </DialogContent>
+            </Dialog>
+
+            {/* ── Record Expense Dialog ───────────────────────────────────────── */}
+            <Dialog open={isExpenseOpen} onOpenChange={setIsExpenseOpen}>
+                <DialogContent className="sm:max-w-md text-right font-sans" dir="rtl">
+                    <DialogHeader>
+                        <DialogTitle className="text-base sm:text-lg font-black text-gray-900">
+                            تسجيل مصروف يومي من الخزنة
+                        </DialogTitle>
+                    </DialogHeader>
+
+                    <form onSubmit={handleSubmitExpense} className="space-y-4 py-2">
+                        <div>
+                            <label className="text-xs font-bold text-gray-700 block mb-1">قيمة المصروف (ج.م) *</label>
+                            <Input
+                                type="number"
+                                min="1"
+                                step="any"
+                                value={expenseAmount}
+                                onChange={(e) => setExpenseAmount(e.target.value)}
+                                placeholder="أدخل المبلغ..."
+                                className="rounded-xl font-bold"
+                                required
+                                autoFocus
+                            />
+                        </div>
+
+                        <div>
+                            <label className="text-xs font-bold text-gray-700 block mb-1">بيان / سبب المصروف *</label>
+                            <Input
+                                value={expenseDescription}
+                                onChange={(e) => setExpenseDescription(e.target.value)}
+                                placeholder="مثال: تصوير ورق، أدوات مكتبية، ضيافة..."
+                                className="rounded-xl text-xs"
+                                required
+                            />
+                        </div>
+
+                        <DialogFooter className="gap-2 sm:justify-start pt-2">
+                            <Button
+                                type="submit"
+                                disabled={recordExpenseMutation.isPending}
+                                className="bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl gap-2"
+                            >
+                                {recordExpenseMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                                <span>حفظ المصروف</span>
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setIsExpenseOpen(false)}
+                                className="rounded-xl"
+                            >
+                                إلغاء
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
 
             {/* ══════════════════════════════════════════════════════════════════
                 Record Payment Dialog
@@ -2190,31 +2787,43 @@ export default function CenterFinancialsPage() {
                             <label className="text-xs font-bold text-gray-700 block mb-1">
                                 البحث عن الطالب *
                             </label>
-                            <Input
-                                value={studentSearch}
-                                onChange={(e) => setStudentSearch(e.target.value)}
-                                placeholder="اكتب اسم الطالب أو الكود..."
-                                className="rounded-xl border-gray-200"
-                            />
-                            {studentOptions.length > 0 && (
-                                <div className="mt-1 border border-gray-200 rounded-xl p-1.5 bg-gray-50/50 max-h-32 overflow-y-auto space-y-1">
-                                    {studentOptions.map((st: any) => (
-                                        <div
-                                            key={st._id}
-                                            onClick={() => {
-                                                setSelectedStudentId(st._id);
-                                                setStudentSearch(`${st.studentName} (${st.studentCode})`);
-                                            }}
-                                            className={`p-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                                                selectedStudentId === st._id
-                                                    ? 'bg-primary text-white'
-                                                    : 'bg-white hover:bg-gray-100 text-gray-800'
-                                            }`}
-                                        >
-                                            {st.studentName} — كود: {st.studentCode} ({st.gradeLevel})
-                                        </div>
-                                    ))}
-                                </div>
+                            <div className="relative">
+                                <Input
+                                    value={studentSearch}
+                                    onChange={(e) => {
+                                        setStudentSearch(e.target.value);
+                                        if (selectedStudentId) {
+                                            setSelectedStudentId('');
+                                        }
+                                    }}
+                                    placeholder="اكتب حرفاً أو أكثر من اسم الطالب أو الكود..."
+                                    className="rounded-xl border-gray-200"
+                                />
+                                {isSearchingStudents && !selectedStudentId && trimmedStudentSearch.length >= 1 && (
+                                    <Loader2 className="h-4 w-4 animate-spin text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                )}
+                            </div>
+                            {!selectedStudentId && trimmedStudentSearch.length >= 1 && (
+                                studentOptions.length > 0 ? (
+                                    <div className="mt-1 border border-gray-200 rounded-xl p-1.5 bg-gray-50/50 max-h-40 overflow-y-auto space-y-1">
+                                        {studentOptions.map((st: any) => (
+                                            <div
+                                                key={st._id}
+                                                onClick={() => {
+                                                    setSelectedStudentId(st._id);
+                                                    setStudentSearch(`${st.studentName} (${st.studentCode})`);
+                                                }}
+                                                className="p-2 rounded-lg text-xs font-bold cursor-pointer transition-colors bg-white hover:bg-gray-100 text-gray-800"
+                                            >
+                                                {st.studentName} — كود: {st.studentCode} ({st.gradeLevel})
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : !isSearchingStudents ? (
+                                    <p className="mt-1.5 text-[11px] font-medium text-gray-500 px-1">
+                                        لا يوجد طلاب مطابقون للبحث
+                                    </p>
+                                ) : null
                             )}
                         </div>
 
@@ -2468,7 +3077,7 @@ export default function CenterFinancialsPage() {
                                 {paymentMutation.isPending && (
                                     <Loader2 className="h-4 w-4 animate-spin ml-2" />
                                 )}
-                                حفظ المعاملة وطباعة الإيصال
+                                {isMobile ? 'حفظ المعاملة' : 'حفظ المعاملة وطباعة الإيصال'}
                             </Button>
                         </DialogFooter>
                     </form>
@@ -2500,7 +3109,7 @@ export default function CenterFinancialsPage() {
                                         discountAmount: Number(editDiscountAmount || 0),
                                         paidAmount: Number(editPaidAmount || 0),
                                         description: editDescription.trim() || undefined,
-                                        date: editDate || undefined,
+                                        date: editDate && editDate !== initialEditDate ? editDate : undefined,
                                     },
                                 });
                             }}

@@ -12,6 +12,8 @@ import type {
     ICenterTransaction,
     IDailyTallyReport,
     IMonthlyTallyReport,
+    IAssistantTreasuriesResponse,
+    ICenterTreasurySettlement,
     CreateCenterDTO,
     CreateBranchDTO,
     CreateTeacherDTO,
@@ -160,8 +162,10 @@ export const updateCenterSupervisor = async (id: string, data: any): Promise<any
     return (res as any).data;
 };
 
-export const deleteCenterSupervisor = async (id: string): Promise<void> => {
-    await apiClient.delete(`/centers/supervisors/${id}`);
+export const deleteCenterSupervisor = async (id: string, permanent = false): Promise<void> => {
+    await apiClient.delete(`/centers/supervisors/${id}`, {
+        params: permanent ? { permanent: true } : undefined,
+    });
 };
 
 // ── Center Enrollments ────────────────────────────────────────────────────────
@@ -197,6 +201,7 @@ export interface FetchCenterStudentsParams {
     limit?: number;
     includeCounts?: boolean | 'true' | 'false';
     groupId?: string;
+    centerTeacherId?: string;
     studentType?: 'PACKAGE' | 'PRIVATE' | 'BOTH';
 }
 
@@ -206,6 +211,12 @@ export interface FetchCenterStudentsResponse {
     page: number;
     limit: number;
     totalPages: number;
+    typeCounts?: {
+        total: number;
+        package: number;
+        private: number;
+        both: number;
+    };
     stageCounts?: {
         total: number;
         secondary: number;
@@ -252,6 +263,59 @@ export const deleteCenterStudent = async (id: string): Promise<void> => {
     await apiClient.delete(`/centers/students/${id}`);
 };
 
+export interface CenterStudentAffairsItem {
+    _id: string;
+    studentName: string;
+    studentCode: string;
+    studentPhone?: string | null;
+    parentPhone?: string | null;
+    gradeLevel: string;
+    studentType: 'PACKAGE' | 'PRIVATE' | 'BOTH' | string;
+    groupName: string;
+    expectedAmount: number;
+    totalPaid: number;
+    totalRemainingDebt: number;
+    hasDebt: boolean;
+    hasActiveEnrollment: boolean;
+    consecutiveAbsences: number;
+    totalAbsences: number;
+    lastPresentDate?: string | null;
+    hasSmartCard: boolean;
+    cardNumber?: string | null;
+    hasParentPhone: boolean;
+}
+
+export interface CenterStudentAffairsResponse {
+    lateSubscriptions: CenterStudentAffairsItem[];
+    pastCycleDebts: CenterStudentAffairsItem[];
+    dropouts: CenterStudentAffairsItem[];
+    incompleteData: CenterStudentAffairsItem[];
+    counts: {
+        lateSubscriptions: number;
+        pastCycleDebts: number;
+        dropouts: number;
+        incompleteData: number;
+    };
+}
+
+export const fetchCenterStudentAffairs = async (params: {
+    gradeLevel?: string;
+    studentType?: string;
+    search?: string;
+    minConsecutiveAbsences?: number;
+} = {}): Promise<CenterStudentAffairsResponse> => {
+    const res = await apiClient.get('/centers/students-affairs', { params });
+    return (res as any).data;
+};
+
+export const waiveCenterStudentDebt = async (data: {
+    studentId: string;
+    reason?: string;
+}): Promise<{ studentId: string; studentName: string; waivedAmount: number; message: string }> => {
+    const res = await apiClient.post('/centers/students-affairs/waive-debt', data);
+    return (res as any).data;
+};
+
 // ── Quick Attendance ──────────────────────────────────────────────────────────
 
 export const recordCenterAttendance = async (data: RecordAttendanceDTO): Promise<ICenterAttendanceRecord> => {
@@ -280,6 +344,7 @@ export interface CheckInStudentDTO {
     studentIdOrCode: string;
     date?: string;
     groupIds?: string[];
+    autoAttendScheduledToday?: boolean;
     source?: 'QR_SCAN' | 'BARCODE' | 'MANUAL';
     notes?: string;
 }
@@ -313,8 +378,33 @@ export const recordCenterPayment = async (data: RecordPaymentDTO): Promise<any> 
     return (res as any).data;
 };
 
-export const fetchCenterFinancialSummary = async (startDate?: string, endDate?: string): Promise<ICenterFinancialSummary> => {
-    const res = await apiClient.get('/centers/financials/summary', { params: { startDate, endDate } });
+export const recordCenterExpense = async (data: {
+    amount: number;
+    description: string;
+    category?: string;
+    date?: string;
+}): Promise<any> => {
+    const res = await apiClient.post('/centers/financials/expense', data);
+    return (res as any).data;
+};
+
+export const fetchCenterAssistantTreasuries = async (): Promise<IAssistantTreasuriesResponse> => {
+    const res = await apiClient.get('/centers/financials/treasuries');
+    return (res as any).data;
+};
+
+export const settleCenterAssistantTreasury = async (data: {
+    assistantId: string;
+    deliveredAmount: number;
+    paymentMethod?: 'CASH' | 'INSTAPAY' | 'VODAFONE_CASH' | 'BANK_TRANSFER' | 'MIXED';
+    notes?: string;
+}): Promise<ICenterTreasurySettlement> => {
+    const res = await apiClient.post('/centers/financials/treasuries/settle', data);
+    return (res as any).data;
+};
+
+export const fetchCenterFinancialSummary = async (startDate?: string, endDate?: string, createdBy?: string): Promise<ICenterFinancialSummary> => {
+    const res = await apiClient.get('/centers/financials/summary', { params: { startDate, endDate, createdBy } });
     return (res as any).data;
 };
 
@@ -323,13 +413,13 @@ export const fetchTeacherFinancialReport = async (teacherId: string, startDate?:
     return (res as any).data;
 };
 
-export const fetchCenterDailyTally = async (date?: string): Promise<IDailyTallyReport> => {
-    const res = await apiClient.get('/centers/financials/daily-tally', { params: { date } });
+export const fetchCenterDailyTally = async (date?: string, createdBy?: string): Promise<IDailyTallyReport> => {
+    const res = await apiClient.get('/centers/financials/daily-tally', { params: { date, createdBy } });
     return (res as any).data;
 };
 
-export const fetchCenterMonthlyTally = async (year?: number, month?: number): Promise<IMonthlyTallyReport> => {
-    const res = await apiClient.get('/centers/financials/monthly-tally', { params: { year, month } });
+export const fetchCenterMonthlyTally = async (year?: number, month?: number, createdBy?: string): Promise<IMonthlyTallyReport> => {
+    const res = await apiClient.get('/centers/financials/monthly-tally', { params: { year, month, createdBy } });
     return (res as any).data;
 };
 
@@ -339,6 +429,7 @@ export const fetchCenterTransactions = async (params: {
     date?: string;
     category?: string;
     centerTeacherId?: string;
+    createdBy?: string;
     search?: string;
     page?: number;
     limit?: number;
@@ -646,6 +737,12 @@ export const recordCenterSessionAttendance = async (
 ): Promise<{
     attendance: any;
     student: ICenterStudent;
+    previousAttendance?: {
+        hasHistory: boolean;
+        lastStatus: 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED' | null;
+        lastDate: string | null;
+        label: string;
+    };
     financialStatus: {
         expectedAmount: number;
         totalExpected?: number;

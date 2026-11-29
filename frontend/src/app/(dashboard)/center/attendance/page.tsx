@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { toast } from 'sonner';
+import { getCairoDateString } from '@/lib/utils/formatters';
 import {
     CalendarCheck,
     QrCode,
@@ -38,6 +39,7 @@ import {
 import {
     fetchCenterGroups,
     checkInStudent,
+    updateCheckInGroups,
     fetchDailyCheckIns,
     fetchCenterStudents,
     fetchTodayCenterSessions,
@@ -97,7 +99,7 @@ export default function CenterAttendancePage() {
 
     // ── Global Date ───────────────────────────────────────────────────────────
     const [selectedDate, setSelectedDate] = useState<string>(
-        paramDate || new Date().toISOString().split('T')[0]
+        paramDate || getCairoDateString()
     );
 
     // ── Shared Sound & Camera State ───────────────────────────────────────────
@@ -125,6 +127,16 @@ export default function CenterAttendancePage() {
     } | null>(null);
     const [quickModalTab, setQuickModalTab] = useState<'PRESENT' | 'ABSENT'>('PRESENT');
     const [quickModalSearch, setQuickModalSearch] = useState('');
+
+    // ── Multi-Session Quick Check-In & Clean Feed State ───────────────────────
+    const [autoAttendScheduledToday, setAutoAttendScheduledToday] = useState<boolean>(true);
+    const [pinnedGroupIds, setPinnedGroupIds] = useState<string[]>([]);
+    const [showPinClassesBar, setShowPinClassesBar] = useState<boolean>(false);
+    const [hudSelectedGroupIds, setHudSelectedGroupIds] = useState<string[]>([]);
+    const [isHudClassesDropdownOpen, setIsHudClassesDropdownOpen] = useState<boolean>(false);
+    const [showOtherGroupsInHud, setShowOtherGroupsInHud] = useState<boolean>(false);
+    const [quickViewTab, setQuickViewTab] = useState<'PRESENT' | 'ABSENT'>('PRESENT');
+    const [showManualSuggestions, setShowManualSuggestions] = useState<boolean>(false);
 
     // ── Shared Quick Fee Collection Modal State (تحصيل المصاريف) ────────────────
     const [paymentModalStudent, setPaymentModalStudent] = useState<{
@@ -312,6 +324,11 @@ export default function CenterAttendancePage() {
     const feedSearchTerm = feedSearch.trim().toLowerCase();
     const allAbsentStudents = allActiveStudents.filter((s) => {
         if (presentStudentIds.has(String(s._id))) return false;
+        // Do not count students who were created after the selected date as absent
+        if (s.createdAt) {
+            const createdCairoDate = getCairoDateString(new Date(s.createdAt));
+            if (createdCairoDate > selectedDate) return false;
+        }
         if (!feedSearchTerm) return true;
         return (
             (s.studentName || '').toLowerCase().includes(feedSearchTerm) ||
@@ -344,20 +361,31 @@ export default function CenterAttendancePage() {
         mutationFn: checkInStudent,
         onSuccess: (data) => {
             setLastCheckIn(data);
-            if (data.financialStatus.hasDebt) {
+            const scheduledTodayIdSet = new Set(data.scheduledTodayGroups.map((g) => g._id));
+            const validAttendedToday = (data.attendedGroupIds || []).filter((id) =>
+                scheduledTodayIdSet.has(id)
+            );
+            const initialGroupIds =
+                validAttendedToday.length > 0
+                    ? validAttendedToday
+                    : data.scheduledTodayGroups.map((g) => g._id);
+            setHudSelectedGroupIds(initialGroupIds);
+            setIsHudClassesDropdownOpen(false);
+            setShowOtherGroupsInHud(false);
+            setShowManualSuggestions(false);
+
+            const wasAbsentLastTime = data.previousAttendance?.lastStatus === 'ABSENT';
+            if (data.financialStatus.hasDebt || wasAbsentLastTime) {
                 soundEffects.playWarning();
             } else {
                 soundEffects.playSuccess();
             }
 
-            if (data.isNewCheckIn) {
-                toast.success(`✅ تم تسجيل دخول الطالب: ${data.student.studentName} وإرسال إشعار لولي الأمر`);
-            } else {
-                toast.info(`الطالب ${data.student.studentName} مسجل دخول بالفعل اليوم`);
-            }
-
             queryClient.invalidateQueries({
                 queryKey: ['center', 'daily-checkins', selectedDate],
+            });
+            queryClient.invalidateQueries({
+                queryKey: ['center', 'today-sessions'],
             });
             setBarcodeInput('');
             if (barcodeInputRef.current) barcodeInputRef.current.focus();
@@ -369,6 +397,71 @@ export default function CenterAttendancePage() {
             if (barcodeInputRef.current) barcodeInputRef.current.focus();
         },
     });
+
+    const updateGroupsMutation = useMutation({
+        mutationFn: updateCheckInGroups,
+        onSuccess: (_res, variables) => {
+            toast.success(`✅ تم تحديث حضور الحصص للطالب (${variables.groupIds.length} حصة)`);
+            if (lastCheckIn && lastCheckIn.student._id === variables.studentId) {
+                setLastCheckIn({
+                    ...lastCheckIn,
+                    attendedGroupIds: variables.groupIds,
+                });
+            }
+            queryClient.invalidateQueries({
+                queryKey: ['center', 'daily-checkins', selectedDate],
+            });
+            queryClient.invalidateQueries({
+                queryKey: ['center', 'today-sessions'],
+            });
+        },
+        onError: (err: any) => {
+            toast.error(err.response?.data?.message || 'حدث خطأ أثناء تحديث حصص الطالب');
+        },
+    });
+
+    const triggerCheckInForCode = (
+        studentIdOrCode: string,
+        source: 'QR_SCAN' | 'BARCODE' | 'MANUAL'
+    ) => {
+        const code = studentIdOrCode.trim();
+        if (!code) return;
+        checkInMutation.mutate({
+            studentIdOrCode: code,
+            date: selectedDate,
+            groupIds: pinnedGroupIds.length > 0 ? pinnedGroupIds : undefined,
+            autoAttendScheduledToday: pinnedGroupIds.length === 0 ? autoAttendScheduledToday : false,
+            source,
+        });
+    };
+
+    const manualStudentSuggestions = useMemo(() => {
+        const q = barcodeInput.trim().toLowerCase();
+        if (q.length < 2) return [];
+        return allActiveStudents
+            .filter(
+                (s) =>
+                    (s.studentName || '').toLowerCase().includes(q) ||
+                    (s.studentCode || '').toLowerCase().includes(q) ||
+                    (s.studentPhone || '').includes(q)
+            )
+            .slice(0, 8);
+    }, [barcodeInput, allActiveStudents]);
+
+    const handleToggleHudGroup = (groupId: string) => {
+        setHudSelectedGroupIds((prev) =>
+            prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId]
+        );
+    };
+
+    const handleSaveHudGroups = () => {
+        if (!lastCheckIn) return;
+        updateGroupsMutation.mutate({
+            studentId: lastCheckIn.student._id,
+            date: selectedDate,
+            groupIds: hudSelectedGroupIds,
+        });
+    };
 
     const notifyAbsenteesMutation = useMutation({
         mutationFn: notifyQuickCheckInAbsentees,
@@ -397,11 +490,7 @@ export default function CenterAttendancePage() {
         e.preventDefault();
         const code = barcodeInput.trim();
         if (!code) return;
-        checkInMutation.mutate({
-            studentIdOrCode: code,
-            date: selectedDate,
-            source: 'BARCODE',
-        });
+        triggerCheckInForCode(code, 'BARCODE');
     };
 
     const handleToggleMute = () => {
@@ -901,52 +990,88 @@ export default function CenterAttendancePage() {
             )}
 
             {/* ════════════════════════════════════════════════════════════════════ */}
-            {/* MODE 2: QUICK GATE CHECK-IN (التحضير السريع)                         */}
+            {/* MODE 2: QUICK GATE CHECK-IN (التحضير السريع متعدد الحصص)             */}
             {/* ════════════════════════════════════════════════════════════════════ */}
-            {activeTab === 'GATE_CHECKIN' && (
-                <div className="space-y-6">
-                    {/* Scanner Hero Box */}
-                    <div className="bg-gradient-to-br from-primary/5 via-white to-primary/10 border-2 border-primary/20 p-5 sm:p-6 rounded-3xl shadow-sm relative overflow-hidden">
-                        <div className="max-w-3xl mx-auto space-y-4">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                <div className="flex items-center gap-2.5">
-                                    <div className="w-10 h-10 rounded-xl bg-primary text-white flex items-center justify-center shadow-xs shrink-0">
+            {activeTab === 'GATE_CHECKIN' && (() => {
+                const filteredPresentList = allCheckIns.filter((ci) => {
+                    const grade = ci.studentId?.gradeLevel;
+                    const stg = getStageForGrade(grade);
+                    if (activeStageFilter !== 'ALL' && stg !== activeStageFilter) return false;
+                    if (activeQuickGradeFilter !== 'ALL' && grade !== activeQuickGradeFilter) return false;
+                    return true;
+                });
+
+                const filteredAbsentList = allAbsentStudents.filter((s: any) => {
+                    const stg = getStageForGrade(s.gradeLevel);
+                    if (activeStageFilter !== 'ALL' && stg !== activeStageFilter) return false;
+                    if (activeQuickGradeFilter !== 'ALL' && s.gradeLevel !== activeQuickGradeFilter) return false;
+                    return true;
+                });
+
+                const todayAvailableClasses = rawTodayClasses.filter((c) => c.isScheduledToday);
+
+                return (
+                    <div className="space-y-5">
+                        {/* 1. Compact & Clean Action Header + Multi-Session Pre-Select Bar */}
+                        <div className="bg-white border border-gray-200 p-4 sm:p-5 rounded-2xl shadow-xs space-y-4">
+                            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                    <div className="w-11 h-11 rounded-xl bg-primary text-white flex items-center justify-center shadow-xs shrink-0">
                                         <QrCode className="w-5 h-5" />
                                     </div>
                                     <div>
-                                        <h2 className="text-base font-black text-gray-900">
-                                            التحضير السريع لكروت وباركود الطلاب (بوابة السنتر)
+                                        <h2 className="text-base sm:text-lg font-black text-gray-900">
+                                            التحضير السريع (باركود / يدوي) لأكثر من حصة معاً
                                         </h2>
                                         <p className="text-xs text-gray-500">
-                                            يرسل إشعار حضور فوري لولي الأمر بمجرد مسح الـ QR Code، ويظهر الموقف المالي للطالب.
+                                            امسح الكارت أو ابحث بالاسم لتحضير الطالب في حصة أو أكثر في نفس اللحظة مع كشف اليوم السابق والمصاريف.
                                         </p>
                                     </div>
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-2">
+                                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
                                     <Button
                                         type="button"
                                         variant={showCamera ? 'destructive' : 'outline'}
                                         size="sm"
                                         onClick={() => setShowCamera(!showCamera)}
-                                        className="rounded-xl h-9 px-3 gap-1.5 text-xs font-bold"
+                                        className="rounded-xl h-9 px-2.5 sm:px-3 gap-1.5 text-xs font-bold w-full sm:w-auto justify-center"
                                     >
-                                        <Camera className="w-4 h-4" />
-                                        <span>{showCamera ? 'إغلاق الكاميرا' : 'مسح بالكاميرا'}</span>
+                                        <Camera className="w-4 h-4 shrink-0" />
+                                        <span className="truncate">{showCamera ? 'إغلاق الكاميرا' : 'مسح بالكاميرا'}</span>
+                                    </Button>
+
+                                    <Button
+                                        type="button"
+                                        variant={showPinClassesBar || pinnedGroupIds.length > 0 ? 'default' : 'outline'}
+                                        size="sm"
+                                        onClick={() => setShowPinClassesBar(!showPinClassesBar)}
+                                        className={`rounded-xl h-9 px-2.5 sm:px-3 gap-1.5 text-xs font-bold w-full sm:w-auto justify-center ${
+                                            pinnedGroupIds.length > 0
+                                                ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                                : ''
+                                        }`}
+                                    >
+                                        <CheckCheck className="w-4 h-4 shrink-0" />
+                                        <span className="truncate">
+                                            {pinnedGroupIds.length > 0
+                                                ? `مثبّت (${pinnedGroupIds.length}) حصص`
+                                                : 'تثبيت حصص اليوم'}
+                                        </span>
                                     </Button>
 
                                     <Button
                                         type="button"
                                         onClick={() => handleSendAbsenteeMessages(activeQuickGradeFilter)}
                                         disabled={notifyAbsenteesMutation.isPending || allAbsentStudents.length === 0}
-                                        className="rounded-xl h-9 px-3.5 gap-1.5 text-xs font-black bg-rose-600 hover:bg-rose-700 text-white shadow-xs"
+                                        className="rounded-xl h-9 px-2.5 sm:px-3 gap-1.5 text-xs font-black bg-rose-600 hover:bg-rose-700 text-white w-full sm:w-auto justify-center"
                                     >
                                         {notifyAbsenteesMutation.isPending ? (
-                                            <Loader2 className="w-4 h-4 animate-spin" />
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                                         ) : (
-                                            <BellRing className="w-4 h-4" />
+                                            <BellRing className="w-3.5 h-3.5 shrink-0" />
                                         )}
-                                        <span>إرسال رسائل للغائبين ({allAbsentStudents.length})</span>
+                                        <span className="truncate">إشعار الغائبين ({allAbsentStudents.length})</span>
                                     </Button>
 
                                     <Button
@@ -954,17 +1079,72 @@ export default function CenterAttendancePage() {
                                         variant="outline"
                                         size="sm"
                                         onClick={handlePrintDailySheet}
-                                        className="rounded-xl border-gray-200 h-9 px-3 gap-1.5 text-xs font-bold text-gray-700"
+                                        className="rounded-xl border-gray-200 h-9 px-2.5 sm:px-3 gap-1.5 text-xs font-bold text-gray-700 w-full sm:w-auto justify-center"
                                     >
-                                        <Printer className="w-4 h-4 text-primary" />
-                                        <span>طباعة اليوم</span>
+                                        <Printer className="w-4 h-4 text-primary shrink-0" />
+                                        <span className="truncate">طباعة اليوم</span>
                                     </Button>
                                 </div>
                             </div>
 
+                            {/* Optional Pre-Select / Pin Multiple Classes Bar */}
+                            {(showPinClassesBar || pinnedGroupIds.length > 0) && (
+                                <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200/80 space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-black text-indigo-950">
+                                            اختر حصة أو أكثر لتسجيل الطالب فيها تلقائياً فور المسح أو الاختيار اليدوي:
+                                        </span>
+                                        {pinnedGroupIds.length > 0 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setPinnedGroupIds([])}
+                                                className="text-xs font-bold text-rose-600 hover:underline"
+                                            >
+                                                إلغاء تثبيت الحصص ({pinnedGroupIds.length})
+                                            </button>
+                                        )}
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                                        {todayAvailableClasses.length === 0 ? (
+                                            <span className="text-xs text-gray-500">
+                                                لا توجد حصص مجدولة في هذا اليوم لتثبيتها.
+                                            </span>
+                                        ) : (
+                                            todayAvailableClasses
+                                                .map((c) => c.group)
+                                                .map((grp) => {
+                                                    const isPinned = pinnedGroupIds.includes(grp._id);
+                                                    return (
+                                                        <button
+                                                            key={grp._id}
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setPinnedGroupIds((prev) =>
+                                                                    prev.includes(grp._id)
+                                                                        ? prev.filter((id) => id !== grp._id)
+                                                                        : [...prev, grp._id]
+                                                                )
+                                                            }
+                                                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                                                                isPinned
+                                                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                                                    : 'bg-white text-gray-700 border-gray-200 hover:border-indigo-300'
+                                                            }`}
+                                                        >
+                                                            <span>{isPinned ? '✓' : '+'}</span>
+                                                            <span>{grp.name}</span>
+                                                            <span className="text-[10px] opacity-75">({grp.gradeLevel})</span>
+                                                        </button>
+                                                    );
+                                                })
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+
                             {/* Camera QR Scanner */}
                             {showCamera && (
-                                <div className="relative rounded-2xl overflow-hidden border-2 border-primary/30 bg-black/5 p-2">
+                                <div className="relative rounded-2xl overflow-hidden border-2 border-primary/30 bg-black/5 p-2 max-w-xl mx-auto">
                                     <div className="flex items-center justify-between pb-2 px-2 text-xs font-bold text-gray-700">
                                         <span>وجّه الكاميرا نحو باركود أو QR كارت الطالب</span>
                                         <button
@@ -979,389 +1159,760 @@ export default function CenterAttendancePage() {
                                         mode="attendance"
                                         keepOpen={true}
                                         autoStart={true}
-                                        onScanned={(code) => {
-                                            checkInMutation.mutate({
-                                                studentIdOrCode: code,
-                                                date: selectedDate,
-                                                source: 'QR_SCAN',
-                                            });
-                                        }}
+                                        onScanned={(code) => triggerCheckInForCode(code, 'QR_SCAN')}
                                     />
                                 </div>
                             )}
 
-                            {/* Scanner Barcode Input Form */}
-                            <form onSubmit={handleBarcodeSubmit} className="flex flex-col sm:flex-row items-center gap-3">
-                                <div className="relative flex-1 w-full">
-                                    <QrCode className="absolute right-4 top-1/2 -translate-y-1/2 h-5 w-5 text-primary" />
-                                    <Input
-                                        ref={barcodeInputRef}
-                                        value={barcodeInput}
-                                        onChange={(e) => setBarcodeInput(e.target.value)}
-                                        placeholder="امسح الباركود، أو اكتب كود الطالب أو رقم هاتفه واضغط Enter..."
-                                        className="pr-12 h-14 text-sm font-bold bg-white rounded-2xl border-primary/30 focus:border-primary shadow-xs"
-                                        autoFocus={!showCamera}
-                                        disabled={checkInMutation.isPending}
-                                    />
-                                </div>
-                                <Button
-                                    type="submit"
-                                    disabled={checkInMutation.isPending || !barcodeInput.trim()}
-                                    className="h-14 px-8 rounded-2xl font-black text-sm w-full sm:w-auto shadow-md shadow-primary/20"
-                                >
-                                    {checkInMutation.isPending ? 'جاري التسجيل...' : 'تسجيل حضور بالسنتر'}
-                                </Button>
-                            </form>
-                        </div>
-                    </div>
-
-                    {/* Active Scanned Student Result Card (with Debt Alert + Collect Payment Button) */}
-                    {lastCheckIn && (
-                        <div
-                            className={`p-5 sm:p-6 rounded-3xl border-2 transition-all ${lastCheckIn.financialStatus.hasDebt
-                                    ? 'bg-amber-50/70 border-amber-300'
-                                    : 'bg-emerald-50/50 border-emerald-200'
-                                }`}
-                        >
-                            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
-                                <div className="flex items-start gap-4">
-                                    <div
-                                        className={`w-14 h-14 rounded-2xl flex items-center justify-center text-lg font-black shrink-0 ${lastCheckIn.financialStatus.hasDebt
-                                                ? 'bg-amber-200 text-amber-900'
-                                                : 'bg-emerald-100 text-emerald-800'
-                                            }`}
+                            {/* Smart Barcode + Manual Autocomplete Search Input */}
+                            <div className="relative">
+                                <form onSubmit={handleBarcodeSubmit} className="flex flex-col sm:flex-row items-center gap-2.5">
+                                    <div className="relative flex-1 w-full">
+                                        <QrCode className="absolute right-4 top-1/2 -translate-y-1/2 h-5 w-5 text-primary" />
+                                        <Input
+                                            ref={barcodeInputRef}
+                                            value={barcodeInput}
+                                            onChange={(e) => {
+                                                setBarcodeInput(e.target.value);
+                                                setShowManualSuggestions(true);
+                                            }}
+                                            onFocus={() => setShowManualSuggestions(true)}
+                                            placeholder="امسح الباركود، أو اكتب اسم الطالب / الكود / رقم الموبايل للتحضير اليدوي..."
+                                            className="pr-12 h-12 text-sm font-bold bg-gray-50/60 focus:bg-white rounded-xl border-gray-300 focus:border-primary"
+                                            autoFocus={!showCamera}
+                                            disabled={checkInMutation.isPending}
+                                        />
+                                    </div>
+                                    <Button
+                                        type="submit"
+                                        disabled={checkInMutation.isPending || !barcodeInput.trim()}
+                                        className="h-12 px-7 rounded-xl font-black text-sm w-full sm:w-auto shrink-0"
                                     >
-                                        {lastCheckIn.student.studentName.charAt(0)}
-                                    </div>
-                                    <div className="space-y-1.5">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <h3 className="text-xl font-black text-gray-900">
-                                                {lastCheckIn.student.studentName}
-                                            </h3>
-                                            <Badge variant="outline" className="font-mono font-bold text-xs bg-white text-gray-700">
-                                                {lastCheckIn.student.studentCode}
-                                            </Badge>
-                                            <Badge className="bg-emerald-600 text-white font-bold text-xs">
-                                                ✅ حاضر بالسنتر اليوم
-                                            </Badge>
-                                        </div>
-                                        <div className="text-xs text-gray-600 flex flex-wrap items-center gap-3">
-                                            <span>
-                                                الصف: <strong>{lastCheckIn.student.gradeLevel}</strong>
-                                            </span>
-                                            {lastCheckIn.student.studentPhone && (
-                                                <span>
-                                                    الهاتف: <strong className="dir-ltr">{lastCheckIn.student.studentPhone}</strong>
-                                                </span>
-                                            )}
-                                            <span>
-                                                وقت الدخول:{' '}
-                                                <strong className="font-mono">
-                                                    {new Date(lastCheckIn.checkIn.checkInTime).toLocaleTimeString('ar-EG', {
-                                                        hour: '2-digit',
-                                                        minute: '2-digit',
-                                                    })}
-                                                </strong>
-                                            </span>
-                                        </div>
+                                        {checkInMutation.isPending ? 'جاري التحضير...' : 'تحضير الطالب'}
+                                    </Button>
+                                </form>
 
-                                        {/* Financial Alert & Collect Fee Button */}
-                                        <div className="pt-2 flex flex-wrap items-center gap-3">
-                                            {lastCheckIn.financialStatus.hasDebt ? (
-                                                <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-100 text-amber-950 text-xs font-black border border-amber-300">
-                                                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                                                    <span>
-                                                        تنبيه مديونية: متبقي مستحقات{' '}
-                                                        <strong className="text-rose-700 underline">
-                                                            {lastCheckIn.financialStatus.totalRemaining} ج.م
-                                                        </strong>
-                                                    </span>
-                                                </div>
-                                            ) : (
-                                                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100/80 text-emerald-800 text-xs font-bold">
-                                                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                                                    <span>الاشتراك مسدد بالكامل</span>
-                                                </div>
-                                            )}
-
-                                            <Button
+                                {/* Manual Autocomplete Dropdown (Mobile & Desktop Optimized) */}
+                                {showManualSuggestions && manualStudentSuggestions.length > 0 && (
+                                    <div className="absolute z-30 top-full mt-1.5 w-full bg-white rounded-2xl border border-gray-200 shadow-xl overflow-hidden">
+                                        <div className="px-3.5 py-2 bg-gray-50 border-b border-gray-100 flex items-center justify-between text-[11px] font-bold text-gray-500">
+                                            <span className="truncate">نتائج البحث اليدوي (اضغط لتحضير الطالب)</span>
+                                            <button
                                                 type="button"
-                                                size="sm"
-                                                onClick={() =>
-                                                    handleOpenPaymentModal({
-                                                        studentId: lastCheckIn.student._id,
-                                                        studentName: lastCheckIn.student.studentName,
-                                                        studentCode: lastCheckIn.student.studentCode,
-                                                        gradeLevel: lastCheckIn.student.gradeLevel,
-                                                        totalRemainingDebt:
-                                                            lastCheckIn.financialStatus.totalRemaining || 0,
-                                                    })
-                                                }
-                                                className="rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs gap-1.5 h-9 px-4 shadow-xs"
+                                                onClick={() => setShowManualSuggestions(false)}
+                                                className="text-gray-500 hover:text-gray-800 px-1.5 py-0.5 rounded bg-white border border-gray-200 shrink-0"
                                             >
-                                                <DollarSign className="w-4 h-4" />
-                                                <span>تحصيل المصاريف الآن</span>
-                                            </Button>
+                                                إغلاق ✕
+                                            </button>
                                         </div>
-                                    </div>
-                                </div>
-
-                                {/* Enrolled Classes Summary */}
-                                <div className="w-full lg:max-w-md bg-white p-4 rounded-2xl border border-gray-200/80 shadow-xs space-y-2.5">
-                                    <div className="flex items-center justify-between border-b border-gray-100 pb-2">
-                                        <span className="text-xs font-black text-gray-900">
-                                            حصص الطالب المسجل بها اليوم ({lastCheckIn.todayArabicDay})
-                                        </span>
-                                        {lastCheckIn.enrollmentSummary?.packageName && (
-                                            <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 text-[10px] font-bold">
-                                                {lastCheckIn.enrollmentSummary.packageName}
-                                            </Badge>
-                                        )}
-                                    </div>
-                                    {lastCheckIn.scheduledTodayGroups.length > 0 ? (
-                                        <div className="space-y-1.5">
-                                            {lastCheckIn.scheduledTodayGroups.map((group) => (
-                                                <div
-                                                    key={group._id}
-                                                    className="p-2 rounded-xl bg-gray-50 border border-gray-200 flex items-center justify-between text-xs"
+                                        <div className="max-h-72 overflow-y-auto divide-y divide-gray-100">
+                                            {manualStudentSuggestions.map((st) => (
+                                                <button
+                                                    key={st._id}
+                                                    type="button"
+                                                    onClick={() => triggerCheckInForCode(st.studentCode || st._id, 'MANUAL')}
+                                                    className="w-full p-3 text-right hover:bg-primary/5 flex items-center justify-between gap-2.5 transition-colors"
                                                 >
-                                                    <span className="font-bold text-gray-900">
-                                                        {group.name} — {group.centerTeacher?.name || ''}
+                                                    <div className="min-w-0 flex-1 space-y-1">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <span className="font-black text-sm text-gray-900 break-words">
+                                                                {st.studentName}
+                                                            </span>
+                                                            <span className="font-mono text-[11px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded border border-gray-200 shrink-0">
+                                                                {st.studentCode}
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-500 font-medium">
+                                                            <span>{st.gradeLevel}</span>
+                                                            {(st.studentPhone || st.parentPhone) && (
+                                                                <span className="font-mono dir-ltr">
+                                                                    • {st.studentPhone || st.parentPhone}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <span className="px-3 py-1.5 rounded-xl bg-primary text-white text-xs font-black shrink-0 shadow-2xs">
+                                                        تحضير ←
                                                     </span>
-                                                    {group.scheduleTime && (
-                                                        <span className="px-2 py-0.5 rounded bg-white border text-[10px] font-bold">
-                                                            {group.scheduleTime}
-                                                        </span>
-                                                    )}
-                                                </div>
+                                                </button>
                                             ))}
                                         </div>
-                                    ) : (
-                                        <p className="text-xs text-gray-500 py-1">
-                                            لا توجد حصص مجدولة لهذا الطالب اليوم وفقاً لجدوله.
-                                        </p>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Daily Check-Ins & Absences Container */}
-                    <div className="bg-white rounded-3xl border border-gray-100 shadow-xs overflow-hidden">
-                        <div className="p-5 sm:p-6 border-b border-gray-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                            <div>
-                                <h3 className="text-base font-black text-gray-900 flex items-center gap-2">
-                                    <Clock className="w-5 h-5 text-primary" />
-                                    سجل الحضور والغياب بالتحضير السريع ({new Date(selectedDate).toLocaleDateString('ar-EG')})
-                                </h3>
-                                <p className="text-xs text-gray-500 mt-1">
-                                    اضغط على أي مرحلة أو صف دراسي لفتح كشف الحضور وجرد الغياب الخاص به في نافذة مستقلة.
-                                </p>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => setIsQuickFilterModalOpen(true)}
-                                    className="rounded-xl border-primary/30 bg-primary/5 hover:bg-primary/10 text-primary font-black text-xs h-10 px-3.5 gap-2 shrink-0"
-                                >
-                                    <Layers className="w-4 h-4" />
-                                    <span>
-                                        المرحلة والصف:{' '}
-                                        {activeStageFilter === 'ALL' || activeStageFilter === 'OTHER'
-                                            ? 'كل المراحل'
-                                            : activeQuickGradeFilter === 'ALL'
-                                                ? STAGE_HIERARCHY_MAP[activeStageFilter].label
-                                                : `${STAGE_HIERARCHY_MAP[activeStageFilter].shortLabel} — ${activeQuickGradeFilter}`}
-                                    </span>
-                                </Button>
-
-                                {(activeStageFilter !== 'ALL' || activeQuickGradeFilter !== 'ALL') && (
-                                    <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => {
-                                            setActiveStageFilter('ALL');
-                                            setActiveQuickGradeFilter('ALL');
-                                        }}
-                                        className="h-9 px-2.5 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 gap-1 shrink-0"
-                                    >
-                                        <X className="w-3.5 h-3.5" />
-                                        <span>إلغاء التصفية</span>
-                                    </Button>
+                                    </div>
                                 )}
+                            </div>
 
-                                <div className="relative flex-1 md:w-64">
-                                    <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                                    <Input
-                                        value={feedSearch}
-                                        onChange={(e) => setFeedSearch(e.target.value)}
-                                        placeholder="بحث بالاسم، الكود، أو الهاتف..."
-                                        className="pr-10 h-10 text-xs rounded-xl bg-gray-50/70 border-gray-200"
+                            {/* Quick Toggle: Auto-attend scheduled classes today */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-gray-600">
+                                <label className="flex items-center gap-2 font-bold cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        checked={autoAttendScheduledToday}
+                                        onChange={(e) => setAutoAttendScheduledToday(e.target.checked)}
+                                        className="rounded border-gray-300 text-primary focus:ring-primary"
                                     />
-                                </div>
+                                    <span>
+                                        تحضير الطالب تلقائياً في جميع حصصه المجدولة اليوم فور المسح (مع إمكانية تعديلها من الكارت)
+                                    </span>
+                                </label>
                             </div>
                         </div>
 
-                        {/* Render Stage Sections */}
-                        {loadingDailyCheckIns ? (
-                            <div className="py-20 text-center text-xs text-gray-400">
-                                جاري تحميل سجل الحضور اليومي...
-                            </div>
-                        ) : (
-                            <div className="divide-y divide-gray-100">
-                                {visibleSections.map((section) => {
-                                    const SectionIcon = section.icon;
-                                    const gradeList = section.grades as readonly string[];
+                        {/* 2. LARGE & CLEAR LIVE SCAN HUD CARD (مع الحصة/اليوم اللي فات + المصاريف + تحديد أكثر من حصة) */}
+                        {lastCheckIn && (() => {
+                            const hasDebt = !!lastCheckIn.financialStatus.hasDebt;
+                            const prev = lastCheckIn.previousAttendance;
+                            const wasAbsentLast = prev?.lastStatus === 'ABSENT';
+                            const isDoubleAlert = hasDebt && wasAbsentLast;
 
-                                    const sectionPresent =
-                                        activeQuickGradeFilter === 'ALL'
-                                            ? section.items
-                                            : section.items.filter(
-                                                (ci) => ci.studentId?.gradeLevel === activeQuickGradeFilter
-                                            );
+                            const cardTheme = isDoubleAlert
+                                ? 'bg-rose-50/95 border-rose-400 ring-4 ring-rose-500/15'
+                                : hasDebt
+                                ? 'bg-amber-50/95 border-amber-400 ring-4 ring-amber-500/15'
+                                : wasAbsentLast
+                                ? 'bg-orange-50/95 border-orange-400 ring-4 ring-orange-500/15'
+                                : 'bg-emerald-50/95 border-emerald-400 ring-4 ring-emerald-500/15';
 
-                                    const sectionAbsent =
-                                        activeQuickGradeFilter === 'ALL'
-                                            ? section.absent
-                                            : section.absent.filter(
-                                                (s: any) => s.gradeLevel === activeQuickGradeFilter
-                                            );
+                            const avatarTheme = isDoubleAlert
+                                ? 'bg-rose-600 text-white'
+                                : hasDebt
+                                ? 'bg-amber-500 text-white'
+                                : wasAbsentLast
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-emerald-600 text-white';
 
-                                    const activeGradesInSection =
-                                        activeQuickGradeFilter === 'ALL'
-                                            ? gradeList
-                                            : gradeList.filter((g) => g === activeQuickGradeFilter);
+                            const selectedGroupNames = lastCheckIn.scheduledTodayGroups
+                                .filter((g) => hudSelectedGroupIds.includes(g._id))
+                                .map((g) => g.name);
 
-                                    return (
-                                        <div key={section.key} className="p-4 sm:p-6 space-y-4">
-                                            {/* Stage Header */}
-                                            <div className={`p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3 border ${section.headerClass}`}>
-                                                <div className="flex items-center gap-3">
-                                                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold ${section.iconBoxClass}`}>
-                                                        <SectionIcon className="w-5 h-5" />
-                                                    </div>
-                                                    <div>
-                                                        <h4 className="text-sm sm:text-base font-black text-gray-900">{section.title}</h4>
-                                                        <p className="text-[11px] text-gray-500">{section.subtitle}</p>
-                                                    </div>
-                                                </div>
-
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setQuickSheetModal({
-                                                                stageKey: section.key,
-                                                                stageTitle: section.title,
-                                                            });
-                                                            setQuickModalTab('PRESENT');
-                                                            setQuickModalSearch('');
-                                                        }}
-                                                        className={`text-xs font-black px-3 py-1.5 rounded-xl border transition-all hover:opacity-90 ${section.badgeClass}`}
-                                                    >
-                                                        {sectionPresent.length} حاضر (عرض الكشف)
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setQuickSheetModal({
-                                                                stageKey: section.key,
-                                                                stageTitle: section.title,
-                                                            });
-                                                            setQuickModalTab('ABSENT');
-                                                            setQuickModalSearch('');
-                                                        }}
-                                                        className="text-xs font-black px-3 py-1.5 rounded-xl border bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 transition-all"
-                                                    >
-                                                        {sectionAbsent.length} غائب (جرد الغياب)
-                                                    </button>
-                                                </div>
+                            return (
+                                <div className={`relative p-4 sm:p-6 rounded-2xl sm:rounded-3xl border-2 shadow-md transition-all space-y-4 ${cardTheme}`}>
+                                    {/* Top Row: Identity (Zero Mobile Overflow) */}
+                                    <div className="flex items-start justify-between gap-2.5">
+                                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                                            <div
+                                                className={`w-12 h-12 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center text-lg sm:text-2xl font-black shrink-0 shadow-sm ${avatarTheme}`}
+                                            >
+                                                {lastCheckIn.student.studentName.charAt(0)}
                                             </div>
-
-                                            {/* Ordered Grade Cards inside Stage (Click to open Grade Modal) */}
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                                                {activeGradesInSection.map((grade) => {
-                                                    const gPresent = section.items.filter(
-                                                        (ci) => ci.studentId?.gradeLevel === grade
-                                                    );
-                                                    const gAbsent = section.absent.filter(
-                                                        (s: any) => s.gradeLevel === grade
-                                                    );
-
-                                                    return (
-                                                        <div
-                                                            key={grade}
-                                                            onClick={() => {
-                                                                setQuickSheetModal({
-                                                                    stageKey: section.key,
-                                                                    stageTitle: section.title,
-                                                                    grade,
-                                                                });
-                                                                setQuickModalTab('PRESENT');
-                                                                setQuickModalSearch('');
-                                                            }}
-                                                            className="p-4 rounded-2xl border border-gray-200 bg-gray-50/40 hover:bg-white hover:border-primary/40 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between gap-3"
-                                                        >
-                                                            <div className="flex items-center justify-between gap-2">
-                                                                <span className="text-sm font-black text-gray-900 flex items-center gap-2">
-                                                                    <GraduationCap className="w-4 h-4 text-primary shrink-0" />
-                                                                    {grade}
-                                                                </span>
-                                                                <span className="text-[11px] font-bold text-primary hover:underline">
-                                                                    فتح الكشف ←
-                                                                </span>
-                                                            </div>
-
-                                                            <div className="flex items-center gap-2 pt-1 border-t border-gray-100">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        setQuickSheetModal({
-                                                                            stageKey: section.key,
-                                                                            stageTitle: section.title,
-                                                                            grade,
-                                                                        });
-                                                                        setQuickModalTab('PRESENT');
-                                                                        setQuickModalSearch('');
-                                                                    }}
-                                                                    className="flex-1 py-1.5 px-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-black text-center transition-all"
-                                                                >
-                                                                    ✅ {gPresent.length} حاضر
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        setQuickSheetModal({
-                                                                            stageKey: section.key,
-                                                                            stageTitle: section.title,
-                                                                            grade,
-                                                                        });
-                                                                        setQuickModalTab('ABSENT');
-                                                                        setQuickModalSearch('');
-                                                                    }}
-                                                                    className="flex-1 py-1.5 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-black text-center transition-all"
-                                                                >
-                                                                    ❌ {gAbsent.length} غائب
-                                                                </button>
-                                                            </div>
-                                                        </div>
-                                                    );
-                                                })}
+                                            <div className="min-w-0 flex-1 space-y-1.5">
+                                                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                                    <h3 className="text-base sm:text-2xl font-black text-gray-900 break-words leading-snug">
+                                                        {lastCheckIn.student.studentName}
+                                                    </h3>
+                                                    <Badge variant="outline" className="font-mono font-bold text-xs sm:text-sm px-2 py-0.5 bg-white text-gray-800 border-gray-300 shrink-0">
+                                                        {lastCheckIn.student.studentCode}
+                                                    </Badge>
+                                                    <Badge className="bg-emerald-600 text-white font-black text-[11px] sm:text-xs px-2.5 py-0.5 shrink-0">
+                                                        ✅ حاضر ({hudSelectedGroupIds.length} حصة)
+                                                    </Badge>
+                                                </div>
+                                                <div className="text-xs font-bold text-gray-600 flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5">
+                                                    <span>الصف: {lastCheckIn.student.gradeLevel}</span>
+                                                    {lastCheckIn.student.studentPhone && (
+                                                        <span>الهاتف: {lastCheckIn.student.studentPhone}</span>
+                                                    )}
+                                                    <span>
+                                                        وقت الدخول:{' '}
+                                                        {new Date(lastCheckIn.checkIn.checkInTime).toLocaleTimeString('ar-EG', {
+                                                            hour: '2-digit',
+                                                            minute: '2-digit',
+                                                        })}
+                                                    </span>
+                                                </div>
                                             </div>
                                         </div>
-                                    );
-                                })}
+
+                                        <button
+                                            type="button"
+                                            onClick={() => setLastCheckIn(null)}
+                                            className="shrink-0 text-gray-500 hover:text-gray-800 bg-white/90 hover:bg-white rounded-xl p-1.5 sm:p-2 border border-gray-200 shadow-2xs"
+                                            aria-label="إغلاق"
+                                        >
+                                            <X className="w-4 h-4 sm:w-5 sm:h-5" />
+                                        </button>
+                                    </div>
+
+                                    {/* Middle Row: 2 Big Clear Boxes (Previous Day/Session Status + Financial Status Only) */}
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        {/* Box 1: Previous Day Attendance */}
+                                        <div
+                                            className={`p-3.5 sm:p-4 rounded-2xl border-2 flex items-center gap-3 ${
+                                                wasAbsentLast
+                                                    ? 'bg-rose-100/90 border-rose-300 text-rose-950'
+                                                    : prev?.hasHistory
+                                                    ? 'bg-white/90 border-emerald-300 text-emerald-950'
+                                                    : 'bg-white/90 border-gray-200 text-gray-800'
+                                            }`}
+                                        >
+                                            <div
+                                                className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center shrink-0 font-black text-lg sm:text-xl ${
+                                                    wasAbsentLast
+                                                        ? 'bg-rose-600 text-white'
+                                                        : prev?.hasHistory
+                                                        ? 'bg-emerald-600 text-white'
+                                                        : 'bg-gray-200 text-gray-700'
+                                                }`}
+                                            >
+                                                {wasAbsentLast ? '!' : '✓'}
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="text-[11px] sm:text-xs font-bold opacity-75">
+                                                    موقف الحضور المرة اللي فاتت
+                                                </div>
+                                                <div className="text-sm sm:text-lg font-black mt-0.5 leading-snug break-words">
+                                                    {prev?.label || 'حضر المرة السابقة'}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Box 2: Financial Status (Display Only - No Fee Collection Button) */}
+                                        <div
+                                            className={`p-3.5 sm:p-4 rounded-2xl border-2 flex items-center gap-3 ${
+                                                hasDebt
+                                                    ? 'bg-amber-100/90 border-amber-400 text-amber-950'
+                                                    : 'bg-white/90 border-emerald-300 text-emerald-950'
+                                            }`}
+                                        >
+                                            <div
+                                                className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center shrink-0 ${
+                                                    hasDebt
+                                                        ? 'bg-amber-600 text-white'
+                                                        : 'bg-emerald-600 text-white'
+                                                }`}
+                                            >
+                                                <DollarSign className="w-5 h-5 sm:w-6 sm:h-6" />
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="text-[11px] sm:text-xs font-bold opacity-75">
+                                                    الموقف المالي والمصاريف
+                                                </div>
+                                                {hasDebt ? (
+                                                    <div className="text-sm sm:text-lg font-black text-rose-700 mt-0.5">
+                                                        عليه مصاريف متبقية:{' '}
+                                                        <span className="text-base sm:text-xl underline">
+                                                            {lastCheckIn.financialStatus.totalRemaining} ج.م
+                                                        </span>
+                                                    </div>
+                                                ) : (
+                                                    <div className="text-sm sm:text-lg font-black text-emerald-800 mt-0.5">
+                                                        ✅ الطالب خالص المصاريف
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Bottom Row: Multi-Select Dropdown for Today's Scheduled Classes */}
+                                    <div className="bg-white/95 p-3.5 sm:p-5 rounded-2xl border border-gray-200 space-y-3">
+                                        <div>
+                                            <h4 className="text-sm sm:text-base font-black text-gray-900">
+                                                اختر حصص اليوم التي سيحضرها الطالب ({lastCheckIn.todayArabicDay})
+                                            </h4>
+                                            <p className="text-[11px] sm:text-xs text-gray-500 mt-0.5">
+                                                افتح القائمة المنسدلة لاختيار حصة أو أكثر من حصص اليوم الخاصة بالطالب ثم اضغط تأكيد.
+                                            </p>
+                                        </div>
+
+                                        {lastCheckIn.scheduledTodayGroups.length > 0 ? (
+                                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                                                {/* Multi-Select Dropdown Container */}
+                                                <div className="relative flex-1 min-w-0">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setIsHudClassesDropdownOpen(!isHudClassesDropdownOpen)
+                                                        }
+                                                        className="w-full h-11 px-3.5 rounded-xl border-2 border-indigo-200 bg-white hover:border-indigo-400 text-right flex items-center justify-between gap-2 transition-all"
+                                                    >
+                                                        <div className="min-w-0 flex-1 truncate text-xs sm:text-sm font-black text-gray-900">
+                                                            {selectedGroupNames.length > 0
+                                                                ? `تم اختيار (${selectedGroupNames.length}) حصة: ${selectedGroupNames.join(' ، ')}`
+                                                                : 'اضغط لاختيار الحصص من القائمة...'}
+                                                        </div>
+                                                        <span className="text-indigo-600 text-xs font-black shrink-0">
+                                                            {isHudClassesDropdownOpen ? '▲ إغلاق' : '▼ اختر الحصص'}
+                                                        </span>
+                                                    </button>
+
+                                                    {isHudClassesDropdownOpen && (
+                                                        <div className="mt-1.5 w-full bg-white rounded-2xl border-2 border-indigo-200 shadow-lg overflow-hidden divide-y divide-gray-100">
+                                                            {/* Select All / Clear All inside Dropdown */}
+                                                            <div className="px-3.5 py-2 bg-indigo-50/70 flex items-center justify-between text-xs font-bold">
+                                                                <span className="text-indigo-950">
+                                                                    حصص اليوم المتاحة ({lastCheckIn.scheduledTodayGroups.length})
+                                                                </span>
+                                                                <div className="flex items-center gap-3">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setHudSelectedGroupIds(
+                                                                                lastCheckIn.scheduledTodayGroups.map(
+                                                                                    (g) => g._id
+                                                                                )
+                                                                            )
+                                                                        }
+                                                                        className="text-indigo-700 hover:underline font-black"
+                                                                    >
+                                                                        تحديد الكل
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setHudSelectedGroupIds([])}
+                                                                        className="text-rose-600 hover:underline"
+                                                                    >
+                                                                        إلغاء الكل
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+
+                                                            {/* Dropdown Multi-Select Items */}
+                                                            <div className="max-h-60 overflow-y-auto divide-y divide-gray-100">
+                                                                {lastCheckIn.scheduledTodayGroups.map((group) => {
+                                                                    const checked = hudSelectedGroupIds.includes(
+                                                                        group._id
+                                                                    );
+                                                                    return (
+                                                                        <button
+                                                                            key={group._id}
+                                                                            type="button"
+                                                                            onClick={() =>
+                                                                                handleToggleHudGroup(group._id)
+                                                                            }
+                                                                            className={`w-full p-3 text-right flex items-center justify-between gap-2.5 transition-colors ${
+                                                                                checked
+                                                                                    ? 'bg-indigo-50/90 text-indigo-950'
+                                                                                    : 'bg-white hover:bg-gray-50 text-gray-800'
+                                                                            }`}
+                                                                        >
+                                                                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                                                                <div
+                                                                                    className={`w-5 h-5 rounded-md flex items-center justify-center text-xs font-black shrink-0 border ${
+                                                                                        checked
+                                                                                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                                                                                            : 'bg-white border-gray-300 text-transparent'
+                                                                                    }`}
+                                                                                >
+                                                                                    ✓
+                                                                                </div>
+                                                                                <div className="min-w-0 flex-1">
+                                                                                    <div className="text-xs sm:text-sm font-black truncate">
+                                                                                        {group.name}
+                                                                                    </div>
+                                                                                    {group.centerTeacher?.name && (
+                                                                                        <div className="text-[11px] text-gray-500 truncate">
+                                                                                            أ/ {group.centerTeacher.name}
+                                                                                        </div>
+                                                                                    )}
+                                                                                </div>
+                                                                            </div>
+                                                                            {group.scheduleTime && (
+                                                                                <span className="px-2 py-0.5 rounded bg-white border border-gray-200 text-[10px] font-bold text-gray-700 shrink-0">
+                                                                                    {group.scheduleTime}
+                                                                                </span>
+                                                                            )}
+                                                                        </button>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                <Button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setIsHudClassesDropdownOpen(false);
+                                                        handleSaveHudGroups();
+                                                    }}
+                                                    disabled={updateGroupsMutation.isPending}
+                                                    className="rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs sm:text-sm h-11 px-5 gap-1.5 w-full sm:w-auto justify-center shrink-0"
+                                                >
+                                                    {updateGroupsMutation.isPending ? (
+                                                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                                                    ) : (
+                                                        <CheckCheck className="w-4 h-4 shrink-0" />
+                                                    )}
+                                                    <span>
+                                                        تأكيد حضور الحصص ({hudSelectedGroupIds.length})
+                                                    </span>
+                                                </Button>
+                                            </div>
+                                        ) : (
+                                            <p className="text-xs font-bold text-gray-500 py-2">
+                                                لا توجد حصص مجدولة لهذا الطالب في يوم ({lastCheckIn.todayArabicDay}).
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })()}
+
+                        {/* 3. CLEAN & UNIFIED DAILY FEED (بدلاً من تكدس كروت المراحل) */}
+                        <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
+                            {/* Top Unified Filter & Tabs Bar */}
+                            <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+                                {/* Present / Absent Switcher Tabs */}
+                                <div className="flex items-center gap-2 bg-gray-100 p-1 rounded-xl w-full sm:w-auto">
+                                    <button
+                                        type="button"
+                                        onClick={() => setQuickViewTab('PRESENT')}
+                                        className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                                            quickViewTab === 'PRESENT'
+                                                ? 'bg-emerald-600 text-white shadow-2xs'
+                                                : 'text-gray-700 hover:text-gray-900'
+                                        }`}
+                                    >
+                                        <CheckCircle2 className="w-4 h-4" />
+                                        <span>الحاضرون اليوم ({filteredPresentList.length})</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setQuickViewTab('ABSENT')}
+                                        className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                                            quickViewTab === 'ABSENT'
+                                                ? 'bg-rose-600 text-white shadow-2xs'
+                                                : 'text-gray-700 hover:text-gray-900'
+                                        }`}
+                                    >
+                                        <XCircle className="w-4 h-4" />
+                                        <span>الغائبون اليوم ({filteredAbsentList.length})</span>
+                                    </button>
+                                </div>
+
+                                {/* Stage Pills + Grade Dropdown + Search */}
+                                <div className="flex flex-wrap items-center gap-2">
+                                    {[
+                                        { id: 'ALL', label: 'كل المراحل' },
+                                        { id: 'SECONDARY', label: 'ثانوي' },
+                                        { id: 'PREPARATORY', label: 'إعدادي' },
+                                        { id: 'PRIMARY', label: 'ابتدائي' },
+                                    ].map((st) => (
+                                        <button
+                                            key={st.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setActiveStageFilter(st.id as any);
+                                                setActiveQuickGradeFilter('ALL');
+                                            }}
+                                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                                                activeStageFilter === st.id
+                                                    ? 'bg-gray-900 text-white'
+                                                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                                            }`}
+                                        >
+                                            {st.label}
+                                        </button>
+                                    ))}
+
+                                    {activeStageFilter !== 'ALL' && activeStageFilter !== 'OTHER' && (
+                                        <select
+                                            value={activeQuickGradeFilter}
+                                            onChange={(e) => setActiveQuickGradeFilter(e.target.value)}
+                                            className="h-9 px-3 rounded-xl border border-gray-200 bg-gray-50 text-xs font-bold"
+                                        >
+                                            <option value="ALL">كل الصفوف</option>
+                                            {STAGE_HIERARCHY_MAP[activeStageFilter].grades.map((g) => (
+                                                <option key={g} value={g}>
+                                                    {g}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+
+                                    <div className="relative flex-1 sm:w-56 min-w-[180px]">
+                                        <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
+                                        <Input
+                                            value={feedSearch}
+                                            onChange={(e) => setFeedSearch(e.target.value)}
+                                            placeholder="بحث في القائمة..."
+                                            className="pr-8 h-9 text-xs rounded-xl bg-gray-50 border-gray-200"
+                                        />
+                                    </div>
+                                </div>
                             </div>
-                        )}
+
+                            {/* Clean Feed Content */}
+                            {loadingDailyCheckIns ? (
+                                <div className="py-16 text-center text-xs text-gray-400">
+                                    جاري تحميل سجل الحضور اليومي...
+                                </div>
+                            ) : quickViewTab === 'PRESENT' ? (
+                                filteredPresentList.length === 0 ? (
+                                    <div className="py-14 text-center text-xs text-gray-400">
+                                        لا يوجد طلاب حاضرون مطابقون للفلتر الحالي.
+                                    </div>
+                                ) : (
+                                    <>
+                                        {/* Mobile Present Cards (Zero horizontal overflow) */}
+                                        <div className="md:hidden divide-y divide-gray-100">
+                                            {filteredPresentList.map((ci) => {
+                                                const student = ci.studentId;
+                                                const timeStr = new Date(ci.checkInTime).toLocaleTimeString('ar-EG', {
+                                                    hour: '2-digit',
+                                                    minute: '2-digit',
+                                                });
+                                                const debt = ci.totalRemainingDebt || 0;
+                                                const attGroups = ci.attendedGroups || [];
+
+                                                return (
+                                                    <div key={ci._id} className="p-3.5 space-y-2.5">
+                                                        <div className="flex items-start justify-between gap-2">
+                                                            <div className="min-w-0 flex-1 space-y-1">
+                                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                                    <span className="font-black text-sm text-gray-900 break-words">
+                                                                        {student?.studentName || 'طالب'}
+                                                                    </span>
+                                                                    <span className="font-mono text-[11px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded shrink-0">
+                                                                        {student?.studentCode || '—'}
+                                                                    </span>
+                                                                </div>
+                                                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-500 font-bold">
+                                                                    <span>{student?.gradeLevel || '—'}</span>
+                                                                    <span className="font-mono">• {timeStr}</span>
+                                                                </div>
+                                                            </div>
+                                                            <div className="shrink-0">
+                                                                {debt > 0 ? (
+                                                                    <Badge variant="outline" className="bg-amber-50 text-amber-900 border-amber-300 text-[10px] font-black">
+                                                                        متبقي {debt} ج.م
+                                                                    </Badge>
+                                                                ) : (
+                                                                    <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px] font-bold">
+                                                                        خالص
+                                                                    </Badge>
+                                                                )}
+                                                            </div>
+                                                        </div>
+
+                                                        <div className="flex flex-wrap items-center gap-1">
+                                                            {attGroups.length > 0 ? (
+                                                                attGroups.map((g: any) => (
+                                                                    <Badge
+                                                                        key={g._id}
+                                                                        variant="outline"
+                                                                        className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[10px] font-bold"
+                                                                    >
+                                                                        {g.name}
+                                                                    </Badge>
+                                                                ))
+                                                            ) : (
+                                                                <span className="text-[11px] text-gray-400">
+                                                                    دخول سنتر فقط
+                                                                </span>
+                                                            )}
+                                                        </div>
+
+                                                        <div className="flex items-center gap-2 pt-1">
+                                                            {student?.studentCode && (
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="outline"
+                                                                    size="sm"
+                                                                    onClick={() =>
+                                                                        triggerCheckInForCode(
+                                                                            student.studentCode,
+                                                                            'MANUAL'
+                                                                        )
+                                                                    }
+                                                                    className="w-full h-8 rounded-xl text-xs font-bold text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                                                                >
+                                                                    تعديل حصص اليوم
+                                                                </Button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+
+                                        {/* Desktop Present Table */}
+                                        <div className="hidden md:block overflow-x-auto">
+                                            <table className="w-full text-sm">
+                                                <thead>
+                                                    <tr className="border-b border-gray-100 bg-gray-50/70 text-right text-xs text-gray-500">
+                                                        <th className="px-4 py-3 font-bold">وقت الدخول</th>
+                                                        <th className="px-4 py-3 font-bold">الكود</th>
+                                                        <th className="px-4 py-3 font-bold">الطالب</th>
+                                                        <th className="px-4 py-3 font-bold">الصف</th>
+                                                        <th className="px-4 py-3 font-bold">الحصص المحضّرة اليوم</th>
+                                                        <th className="px-4 py-3 font-bold text-center">المصاريف</th>
+                                                        <th className="px-4 py-3 font-bold text-center">إجراءات</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-gray-100">
+                                                    {filteredPresentList.map((ci) => {
+                                                        const student = ci.studentId;
+                                                        const timeStr = new Date(ci.checkInTime).toLocaleTimeString('ar-EG', {
+                                                            hour: '2-digit',
+                                                            minute: '2-digit',
+                                                        });
+                                                        const debt = ci.totalRemainingDebt || 0;
+                                                        const attGroups = ci.attendedGroups || [];
+
+                                                        return (
+                                                            <tr key={ci._id} className="hover:bg-gray-50/70">
+                                                                <td className="px-4 py-3 font-mono text-xs font-bold text-gray-600">
+                                                                    {timeStr}
+                                                                </td>
+                                                                <td className="px-4 py-3 font-mono text-xs font-bold text-gray-700">
+                                                                    {student?.studentCode || '—'}
+                                                                </td>
+                                                                <td className="px-4 py-3 font-black text-gray-900">
+                                                                    {student?.studentName || 'طالب'}
+                                                                </td>
+                                                                <td className="px-4 py-3 text-xs font-bold text-gray-600">
+                                                                    {student?.gradeLevel || '—'}
+                                                                </td>
+                                                                <td className="px-4 py-3">
+                                                                    <div className="flex flex-wrap items-center gap-1">
+                                                                        {attGroups.length > 0 ? (
+                                                                            attGroups.map((g: any) => (
+                                                                                <Badge
+                                                                                    key={g._id}
+                                                                                    variant="outline"
+                                                                                    className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[10px] font-bold"
+                                                                                >
+                                                                                    {g.name}
+                                                                                </Badge>
+                                                                            ))
+                                                                        ) : (
+                                                                            <span className="text-[11px] text-gray-400">
+                                                                                دخول سنتر فقط
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                </td>
+                                                                <td className="px-4 py-3 text-center">
+                                                                    {debt > 0 ? (
+                                                                        <Badge variant="outline" className="bg-amber-50 text-amber-900 border-amber-300 text-[10px] font-black">
+                                                                            متبقي {debt} ج.م
+                                                                        </Badge>
+                                                                    ) : (
+                                                                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px] font-bold">
+                                                                            خالص
+                                                                        </Badge>
+                                                                    )}
+                                                                </td>
+                                                                <td className="px-4 py-3 text-center">
+                                                                    {student?.studentCode && (
+                                                                        <Button
+                                                                            type="button"
+                                                                            variant="outline"
+                                                                            size="sm"
+                                                                            onClick={() =>
+                                                                                triggerCheckInForCode(
+                                                                                    student.studentCode,
+                                                                                    'MANUAL'
+                                                                                )
+                                                                            }
+                                                                            className="h-8 px-3 rounded-xl text-xs font-bold text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                                                                        >
+                                                                            تعديل الحصص
+                                                                        </Button>
+                                                                    )}
+                                                                </td>
+                                                            </tr>
+                                                        );
+                                                    })}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </>
+                                )
+                            ) : filteredAbsentList.length === 0 ? (
+                                <div className="py-14 text-center text-xs text-gray-400">
+                                    لا يوجد طلاب غائبون مطابقون للفلتر الحالي.
+                                </div>
+                            ) : (
+                                <>
+                                    {/* Mobile Absent Cards (Zero horizontal overflow) */}
+                                    <div className="md:hidden divide-y divide-gray-100">
+                                        {filteredAbsentList.slice(0, 150).map((s: any) => (
+                                            <div key={s._id} className="p-3.5 flex items-center justify-between gap-2.5">
+                                                <div className="min-w-0 flex-1 space-y-1">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className="font-black text-sm text-gray-900 break-words">
+                                                            {s.studentName}
+                                                        </span>
+                                                        <span className="font-mono text-[11px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded shrink-0">
+                                                            {s.studentCode || '—'}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-500 font-medium">
+                                                        <span>{s.gradeLevel}</span>
+                                                        {(s.parentPhone || s.studentPhone) && (
+                                                            <span className="font-mono dir-ltr">
+                                                                • {s.parentPhone || s.studentPhone}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    onClick={() =>
+                                                        triggerCheckInForCode(s.studentCode || s._id, 'MANUAL')
+                                                    }
+                                                    disabled={checkInMutation.isPending}
+                                                    className="h-8 px-3 rounded-xl text-xs font-bold bg-primary hover:bg-primary/90 text-white shrink-0"
+                                                >
+                                                    تحضير ←
+                                                </Button>
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    {/* Desktop Absent Table */}
+                                    <div className="hidden md:block overflow-x-auto">
+                                        <table className="w-full text-sm">
+                                            <thead>
+                                                <tr className="border-b border-gray-100 bg-rose-50/40 text-right text-xs text-gray-500">
+                                                    <th className="px-4 py-3 font-bold">الكود</th>
+                                                    <th className="px-4 py-3 font-bold">اسم الطالب الغائب</th>
+                                                    <th className="px-4 py-3 font-bold">الصف</th>
+                                                    <th className="px-4 py-3 font-bold">هاتف الطالب / ولي الأمر</th>
+                                                    <th className="px-4 py-3 font-bold text-center">تحضير يدوي سريع</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-gray-100">
+                                                {filteredAbsentList.slice(0, 150).map((s: any) => (
+                                                    <tr key={s._id} className="hover:bg-gray-50/70">
+                                                        <td className="px-4 py-2.5 font-mono text-xs font-bold text-gray-700">
+                                                            {s.studentCode || '—'}
+                                                        </td>
+                                                        <td className="px-4 py-2.5 font-black text-gray-900">
+                                                            {s.studentName}
+                                                        </td>
+                                                        <td className="px-4 py-2.5 text-xs font-bold text-gray-600">
+                                                            {s.gradeLevel}
+                                                        </td>
+                                                        <td className="px-4 py-2.5 font-mono text-xs text-gray-500">
+                                                            {s.parentPhone || s.studentPhone || '—'}
+                                                        </td>
+                                                        <td className="px-4 py-2.5 text-center">
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                onClick={() =>
+                                                                    triggerCheckInForCode(s.studentCode || s._id, 'MANUAL')
+                                                                }
+                                                                disabled={checkInMutation.isPending}
+                                                                className="h-8 px-3 rounded-xl text-xs font-bold bg-primary hover:bg-primary/90 text-white"
+                                                            >
+                                                                تحضير وتحديد الحصص
+                                                            </Button>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </>
+                            )}
+                        </div>
                     </div>
-                </div>
-            )}
+                );
+            })()}
 
             {/* ── Shared Quick Fee Collection Modal (نافذة تحصيل المصاريف) ─────── */}
             <Dialog open={!!paymentModalStudent} onOpenChange={(open) => !open && setPaymentModalStudent(null)}>

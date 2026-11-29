@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { CenterService } from './centers.service.js';
 import { CardBatchPdfService } from '../cards/card-batch-pdf.service.js';
 import { SuccessResponse } from '../../common/utils/response/success.responce.js';
+import { ForbiddenException } from '../../common/utils/response/error.responce.js';
 import { authenticate } from '../../middlewares/auth.middleware.js';
 import { authorizeRoles } from '../../middlewares/roles.middleware.js';
 import { requireCenterPermission } from '../../middlewares/center-permissions.middleware.js';
@@ -291,8 +292,12 @@ class CenterController {
     static async deleteSupervisor(req: Request, res: Response, next: NextFunction) {
         try {
             const user = (req as any).user;
-            await CenterService.deleteSupervisor(req.params.id as string, user.userId);
-            return SuccessResponse({ res, message: 'تم تعطيل حساب المشرف بنجاح' });
+            const permanent = req.query.permanent === 'true';
+            await CenterService.deleteSupervisor(req.params.id as string, user.userId, permanent);
+            return SuccessResponse({
+                res,
+                message: permanent ? 'تم حذف حساب المشرف نهائياً بنجاح' : 'تم تعطيل حساب المشرف بنجاح',
+            });
         } catch (error) {
             next(error);
         }
@@ -514,14 +519,60 @@ class CenterController {
         }
     }
 
+    static async recordExpense(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
+            const ownerId = (req as any).tenantId || user.userId;
+            const expense = await CenterService.recordCenterExpense(centerId, ownerId, user.userId, req.body);
+            return SuccessResponse({ res, message: 'تم تسجيل المصروف من الخزنة بنجاح', data: expense, status: 201 });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    static async getAssistantTreasuries(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
+            const ownerId = (req as any).tenantId || user.userId;
+            const data = await CenterService.getAssistantTreasuries(centerId, ownerId, user);
+            return SuccessResponse({ res, message: 'تم جلب بيانات خزن المساعدين والعهد بنجاح', data });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    static async settleAssistantTreasury(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
+            const ownerId = (req as any).tenantId || user.userId;
+            const settlement = await CenterService.settleAssistantTreasury(centerId, ownerId, user.userId, req.body);
+            return SuccessResponse({
+                res,
+                message: 'تم استلام وتصفية عهدة المساعد بنجاح',
+                data: settlement,
+                status: 201,
+            });
+        } catch (error) {
+            next(error);
+        }
+    }
+
     static async getFinancialSummary(req: Request, res: Response, next: NextFunction) {
         try {
             const user = (req as any).user;
             const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
+            const scopedCreatedBy = await CenterService.resolveFinancialScopeUserId(
+                user,
+                req.query.createdBy as string
+            );
             const summary = await CenterService.getFinancialSummary(
                 centerId,
                 req.query.startDate as string,
-                req.query.endDate as string
+                req.query.endDate as string,
+                scopedCreatedBy
             );
             return SuccessResponse({ res, message: 'تم جلب التقرير المالي للسنتر', data: summary });
         } catch (error) {
@@ -533,7 +584,15 @@ class CenterController {
         try {
             const user = (req as any).user;
             const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
-            const tally = await CenterService.getDailyTally(centerId, req.query.date as string);
+            const scopedCreatedBy = await CenterService.resolveFinancialScopeUserId(
+                user,
+                req.query.createdBy as string
+            );
+            const tally = await CenterService.getDailyTally(
+                centerId,
+                req.query.date as string,
+                scopedCreatedBy
+            );
             return SuccessResponse({ res, message: 'تم جلب تقرير الجرد اليومي للسنتر بنجاح', data: tally });
         } catch (error) {
             next(error);
@@ -544,10 +603,15 @@ class CenterController {
         try {
             const user = (req as any).user;
             const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
+            const scopedCreatedBy = await CenterService.resolveFinancialScopeUserId(
+                user,
+                req.query.createdBy as string
+            );
             const tally = await CenterService.getMonthlyTally(
                 centerId,
                 req.query.year ? Number(req.query.year) : undefined,
-                req.query.month ? Number(req.query.month) : undefined
+                req.query.month ? Number(req.query.month) : undefined,
+                scopedCreatedBy
             );
             return SuccessResponse({ res, message: 'تم جلب تقرير الجرد الشهري للسنتر بنجاح', data: tally });
         } catch (error) {
@@ -559,7 +623,11 @@ class CenterController {
         try {
             const user = (req as any).user;
             const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
-            const result = await CenterService.getCenterTransactions(centerId, req.query);
+            const scopedCreatedBy = await CenterService.resolveFinancialScopeUserId(
+                user,
+                req.query.createdBy as string
+            );
+            const result = await CenterService.getCenterTransactions(centerId, req.query, scopedCreatedBy);
             return SuccessResponse({ res, message: 'تم جلب حركات ومعاملات السنتر المالية', data: result });
         } catch (error) {
             next(error);
@@ -588,6 +656,60 @@ class CenterController {
             const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
             const report = await CenterService.getStudentFinancialReport(centerId, req.params.studentId as string);
             return SuccessResponse({ res, message: 'تم جلب التقرير المالي للطالب بنجاح', data: report });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    // ── Center Student Affairs (شئون الطلاب) ──────────────────────────────────
+    static async getCenterStudentAffairs(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
+            const data = await CenterService.getCenterStudentAffairs(centerId, {
+                gradeLevel: req.query.gradeLevel as string,
+                studentType: req.query.studentType as string,
+                search: req.query.search as string,
+                minConsecutiveAbsences: req.query.minConsecutiveAbsences
+                    ? Number(req.query.minConsecutiveAbsences)
+                    : undefined,
+            });
+            return SuccessResponse({ res, message: 'تم جلب بيانات شئون الطلاب بنجاح', data });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    static async waiveCenterStudentDebt(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            if (user.role === UserRole.centerSupervisor) {
+                const perms = (req as any).supervisorPermissions;
+                if (!perms?.canWaiveDebt) {
+                    return next(
+                        ForbiddenException({ message: 'إسقاط المديونيات بدون دفع مسموح لصاحب السنتر فقط أو من لديه الصلاحية' })
+                    );
+                }
+            }
+            const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
+            const ownerId = (req as any).tenantId || user.userId;
+            const result = await CenterService.waiveCenterStudentDebt(centerId, ownerId, user.userId, req.body);
+            return SuccessResponse({ res, message: result.message, data: result });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    static async syncBatchAttendance(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            const centerId = await CenterService.resolveCenter(user, CenterController.extractBranchId(req));
+            const result = await CenterService.syncBatchAttendance(centerId, user.userId, req.body);
+            return SuccessResponse({
+                res,
+                message: `تمت مزامنة ${result.synced} سجل حضور بنجاح`,
+                data: result,
+            });
         } catch (error) {
             next(error);
         }
@@ -1059,6 +1181,7 @@ router.post('/sessions/:sessionId/attendance', requireCenterPermission('canTakeA
 router.post('/sessions/:sessionId/complete', requireCenterPermission('canTakeAttendance'), CenterController.completeCenterSession);
 
 // ── Quick Attendance ─────────────────────────────────────────────────────────
+router.post('/attendance/batch-sync', requireCenterPermission('canTakeAttendance'), CenterController.syncBatchAttendance);
 router.post('/attendance', requireCenterPermission('canTakeAttendance'), validate(recordCenterAttendanceSchema), CenterController.recordAttendance);
 router.post('/attendance/bulk', requireCenterPermission('canTakeAttendance'), validate(bulkCenterAttendanceSchema), CenterController.bulkRecordAttendance);
 router.get('/attendance/group/:groupId', requireCenterPermission('canViewAttendance'), CenterController.getGroupAttendance);
@@ -1072,15 +1195,22 @@ router.get('/attendance/check-ins', requireCenterPermission('canViewAttendance')
 
 // ── Financials & Payments ───────────────────────────────────────────────────
 router.post('/financials/payment', requireCenterPermission('canRecordPayments'), CenterController.recordPayment);
-router.get('/financials/summary', requireCenterPermission('canViewFinancials'), CenterController.getFinancialSummary);
+router.post('/financials/expense', requireCenterPermission('canManageExpenses'), CenterController.recordExpense);
+router.get('/financials/treasuries', requireCenterPermission('canViewFinancials'), CenterController.getAssistantTreasuries);
+router.post('/financials/treasuries/settle', authorizeRoles(UserRole.centerOwner), CenterController.settleAssistantTreasury);
+router.get('/financials/summary', requireCenterPermission('canViewAllFinancials'), CenterController.getFinancialSummary);
 router.get('/financials/daily-tally', requireCenterPermission('canViewFinancials'), CenterController.getDailyTally);
-router.get('/financials/monthly-tally', requireCenterPermission('canViewFinancials'), CenterController.getMonthlyTally);
+router.get('/financials/monthly-tally', requireCenterPermission('canViewAllFinancials'), CenterController.getMonthlyTally);
 router.get('/financials/transactions', requireCenterPermission('canViewFinancials'), CenterController.getTransactions);
 router.patch('/financials/transactions/:id', requireCenterPermission('canRecordPayments'), validate(updateCenterTransactionSchema), CenterController.updateTransaction);
 router.delete('/financials/transactions/:id', requireCenterPermission('canRecordPayments'), CenterController.deleteTransaction);
 router.post('/financials/transactions/batch-delete', requireCenterPermission('canRecordPayments'), validate(batchDeleteCenterTransactionsSchema), CenterController.batchDeleteTransactions);
 router.get('/financials/teacher/:teacherId', requireCenterPermission('canViewFinancials'), CenterController.getTeacherFinancialReport);
 router.get('/financials/student/:studentId', requireCenterPermission('canViewFinancials'), CenterController.getStudentFinancialReport);
+
+// ── Center Student Affairs (شئون طلاب السنتر) ───────────────────────────────
+router.get('/students-affairs', requireCenterPermission('canManageAffairs'), CenterController.getCenterStudentAffairs);
+router.post('/students-affairs/waive-debt', requireCenterPermission('canManageAffairs'), CenterController.waiveCenterStudentDebt);
 
 // ── Custom Broadcast Messages for Center ─────────────────────────────────────
 router.get('/messages/audience', authorizeRoles(UserRole.centerOwner, UserRole.centerSupervisor), CenterController.getCenterMessageAudience);

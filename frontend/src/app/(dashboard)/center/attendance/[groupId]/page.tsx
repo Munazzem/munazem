@@ -57,7 +57,15 @@ interface PageProps {
 
 export default function CenterClassAttendancePage({ params }: PageProps) {
     const resolvedParams = use(params);
-    const groupId = resolvedParams.groupId;
+    const rawGroupId = resolvedParams.groupId;
+    const groupId = (() => {
+        if (rawGroupId && rawGroupId !== '__offline_id__') return rawGroupId;
+        if (typeof window !== 'undefined') {
+            const m = window.location.pathname.match(/^\/center\/attendance\/([^/]+)/);
+            if (m && m[1] && m[1] !== '__offline_id__') return decodeURIComponent(m[1]);
+        }
+        return rawGroupId || '';
+    })();
     const searchParams = useSearchParams();
     const router = useRouter();
     const queryClient = useQueryClient();
@@ -115,18 +123,21 @@ export default function CenterClassAttendancePage({ params }: PageProps) {
                 date: selectedDate,
             }),
         onSuccess: (data, variables) => {
-            if (variables.source === 'QR_SCAN' || variables.source === 'BARCODE') {
+            const isPresentOrLate =
+                !variables.status || variables.status === 'PRESENT' || variables.status === 'LATE';
+            if (variables.source === 'QR_SCAN' || variables.source === 'BARCODE' || isPresentOrLate) {
                 setLastClassScan(data);
-                if (data.financialStatus?.hasDebt) {
+            }
+            if (variables.source === 'QR_SCAN' || variables.source === 'BARCODE') {
+                const wasAbsentLastTime = data.previousAttendance?.lastStatus === 'ABSENT';
+                if (data.financialStatus?.hasDebt || wasAbsentLastTime) {
                     soundEffects.playWarning();
                 } else {
                     soundEffects.playSuccess();
                 }
-                toast.success(
-                    data.isPostCompletionEdit
-                        ? `✅ تم تحديث حضور الطالب (${data.student.studentName}) وإرسال تصحيح لولي الأمر`
-                        : `✅ تم تحضير الطالب: ${data.student.studentName}`
-                );
+                if (data.isPostCompletionEdit) {
+                    toast.success(`✅ تم تحديث حضور الطالب (${data.student.studentName}) وإرسال تصحيح لولي الأمر`);
+                }
                 setClassBarcodeInput('');
                 if (classBarcodeInputRef.current) classBarcodeInputRef.current.focus();
             } else {
@@ -519,72 +530,147 @@ export default function CenterClassAttendancePage({ params }: PageProps) {
                             </Button>
                         </form>
 
-                        {/* Scanned Student Result Banner inside Class Mode */}
-                        {lastClassScan && (
-                            <div
-                                className={`p-3.5 rounded-xl border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${lastClassScan.financialStatus?.hasDebt
-                                        ? 'bg-amber-50 border-amber-300'
-                                        : 'bg-emerald-50 border-emerald-300'
-                                    }`}
-                            >
-                                <div className="space-y-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <span className="text-sm font-black text-gray-900">
-                                            {lastClassScan.student.studentName}
-                                        </span>
-                                        <Badge variant="outline" className="font-mono text-xs bg-white">
-                                            {lastClassScan.student.studentCode}
-                                        </Badge>
-                                        <Badge className="bg-emerald-600 text-white text-xs font-bold">
-                                            تم تحضيره بالحصة ✓
-                                        </Badge>
-                                    </div>
-                                    {lastClassScan.financialStatus?.hasDebt ? (
-                                        <div className="flex items-center gap-1.5 text-amber-900 text-xs font-black">
-                                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                            <span>
-                                                تنبيه مالي: الطالب عليه مصاريف متبقية بقيمة{' '}
-                                                <span className="text-rose-700 underline font-black">
-                                                    {lastClassScan.financialStatus.totalRemainingDebt} ج.م
-                                                </span>
-                                            </span>
-                                        </div>
-                                    ) : (
-                                        <div className="text-xs font-bold text-emerald-700">
-                                            ✅ الطالب خالص المصاريف
-                                        </div>
-                                    )}
-                                </div>
+                        {/* Large & Clear Live Scan HUD Card (Replacing ephemeral Toast) */}
+                        {lastClassScan && (() => {
+                            const hasDebt = !!lastClassScan.financialStatus?.hasDebt;
+                            const prev = lastClassScan.previousAttendance;
+                            const wasAbsentLast = prev?.lastStatus === 'ABSENT';
+                            const isDoubleAlert = hasDebt && wasAbsentLast;
 
-                                <div className="flex items-center gap-2 shrink-0">
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        onClick={() =>
-                                            handleOpenPaymentModal({
-                                                studentId: lastClassScan.student._id,
-                                                studentName: lastClassScan.student.studentName,
-                                                studentCode: lastClassScan.student.studentCode,
-                                                gradeLevel: lastClassScan.student.gradeLevel,
-                                                totalRemainingDebt:
-                                                    lastClassScan.financialStatus?.totalRemainingDebt || 0,
-                                            })
-                                        }
-                                        className="rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs gap-1.5 h-8 px-3 shadow-2xs"
-                                    >
-                                        <DollarSign className="w-3.5 h-3.5" />
-                                        <span>تحصيل المصاريف</span>
-                                    </Button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setLastClassScan(null)}
-                                        className="text-gray-400 hover:text-gray-700 p-1"
-                                    >
-                                        <X className="w-4 h-4" />
-                                    </button>
+                            const cardTheme = isDoubleAlert
+                                ? 'bg-rose-50/95 border-rose-400 ring-4 ring-rose-500/15'
+                                : hasDebt
+                                ? 'bg-amber-50/95 border-amber-400 ring-4 ring-amber-500/15'
+                                : wasAbsentLast
+                                ? 'bg-orange-50/95 border-orange-400 ring-4 ring-orange-500/15'
+                                : 'bg-emerald-50/95 border-emerald-400 ring-4 ring-emerald-500/15';
+
+                            const avatarTheme = isDoubleAlert
+                                ? 'bg-rose-600 text-white'
+                                : hasDebt
+                                ? 'bg-amber-500 text-white'
+                                : wasAbsentLast
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-emerald-600 text-white';
+
+                            return (
+                                <div
+                                    className={`relative overflow-hidden p-4 sm:p-6 rounded-2xl border-2 shadow-md transition-all ${cardTheme}`}
+                                >
+                                    <div className="flex items-start justify-between gap-2.5">
+                                        {/* Student Identity */}
+                                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                                            <div
+                                                className={`w-12 h-12 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center text-lg sm:text-2xl font-black shrink-0 shadow-sm ${avatarTheme}`}
+                                            >
+                                                {lastClassScan.student.studentName.charAt(0)}
+                                            </div>
+                                            <div className="min-w-0 flex-1 space-y-1.5">
+                                                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                                    <h4 className="text-base sm:text-2xl font-black text-gray-900 break-words leading-snug">
+                                                        {lastClassScan.student.studentName}
+                                                    </h4>
+                                                    <Badge variant="outline" className="font-mono text-xs sm:text-sm px-2 py-0.5 bg-white font-bold border-gray-300 shrink-0">
+                                                        {lastClassScan.student.studentCode}
+                                                    </Badge>
+                                                </div>
+                                                <div>
+                                                    <Badge className="bg-emerald-600 text-white text-[11px] sm:text-xs px-2.5 py-1 font-black max-w-full whitespace-normal text-right">
+                                                        تم تحضيره بالحصة + أُرسل إشعار لولي الأمر ✓
+                                                    </Badge>
+                                                </div>
+                                                <p className="text-xs font-bold text-gray-600 pt-0.5">
+                                                    الصف: {lastClassScan.student.gradeLevel}
+                                                    {lastClassScan.student.studentPhone
+                                                        ? ` • هاتف الطالب: ${lastClassScan.student.studentPhone}`
+                                                        : ''}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        {/* Close Button */}
+                                        <button
+                                            type="button"
+                                            onClick={() => setLastClassScan(null)}
+                                            className="shrink-0 text-gray-500 hover:text-gray-800 bg-white/90 hover:bg-white rounded-xl p-1.5 sm:p-2 border border-gray-200 shadow-2xs"
+                                            title="إخفاء الكارت"
+                                        >
+                                            <X className="w-4 h-4 sm:w-5 sm:h-5" />
+                                        </button>
+                                    </div>
+
+                                    {/* 2 Big Status Boxes: Previous Session Status + Financial Status */}
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4">
+                                        {/* Box 1: Previous Session Attendance */}
+                                        <div
+                                            className={`p-3.5 sm:p-4 rounded-xl border-2 flex items-center gap-3 ${
+                                                wasAbsentLast
+                                                    ? 'bg-rose-100/90 border-rose-300 text-rose-950'
+                                                    : prev?.hasHistory
+                                                    ? 'bg-white/90 border-emerald-300 text-emerald-950'
+                                                    : 'bg-white/90 border-gray-200 text-gray-800'
+                                            }`}
+                                        >
+                                            <div
+                                                className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 font-black text-base sm:text-lg ${
+                                                    wasAbsentLast
+                                                        ? 'bg-rose-600 text-white'
+                                                        : prev?.hasHistory
+                                                        ? 'bg-emerald-600 text-white'
+                                                        : 'bg-gray-200 text-gray-700'
+                                                }`}
+                                            >
+                                                {wasAbsentLast ? '!' : '✓'}
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="text-[11px] font-bold opacity-75">
+                                                    موقف الحصة اللي فاتت
+                                                </div>
+                                                <div className="text-sm sm:text-lg font-black mt-0.5 leading-snug break-words">
+                                                    {prev?.label || 'حضر الحصة السابقة'}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Box 2: Financial Status (Display Only - No Fee Collection Button) */}
+                                        <div
+                                            className={`p-3.5 sm:p-4 rounded-xl border-2 flex items-center gap-3 ${
+                                                hasDebt
+                                                    ? 'bg-amber-100/90 border-amber-400 text-amber-950'
+                                                    : 'bg-white/90 border-emerald-300 text-emerald-950'
+                                            }`}
+                                        >
+                                            <div
+                                                className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                                                    hasDebt
+                                                        ? 'bg-amber-600 text-white'
+                                                        : 'bg-emerald-600 text-white'
+                                                }`}
+                                            >
+                                                <DollarSign className="w-5 h-5 sm:w-6 sm:h-6" />
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="text-[11px] font-bold opacity-75">
+                                                    الموقف المالي والمصاريف
+                                                </div>
+                                                {hasDebt ? (
+                                                    <div className="text-sm sm:text-lg font-black text-rose-700 mt-0.5">
+                                                        عليه مصاريف متبقية:{' '}
+                                                        <span className="text-base sm:text-xl underline">
+                                                            {lastClassScan.financialStatus.totalRemainingDebt} ج.م
+                                                        </span>
+                                                    </div>
+                                                ) : (
+                                                    <div className="text-sm sm:text-lg font-black text-emerald-800 mt-0.5">
+                                                        ✅ الطالب خالص المصاريف
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
-                            </div>
-                        )}
+                            );
+                        })()}
                     </div>
 
                     {/* Class Students Sheet */}
@@ -940,14 +1026,16 @@ export default function CenterClassAttendancePage({ params }: PageProps) {
                             </span>
                         </div>
 
-                        <label className="flex items-center gap-2 text-xs font-bold text-gray-700 pt-2 cursor-pointer">
+                        <label className="flex items-start gap-2.5 text-xs font-bold text-gray-700 pt-2 cursor-pointer">
                             <input
                                 type="checkbox"
                                 checked={sendNotificationsOnComplete}
                                 onChange={(e) => setSendNotificationsOnComplete(e.target.checked)}
-                                className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                                className="mt-0.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
                             />
-                            <span>إرسال إشعارات فورية لأولياء الأمور على تطبيق ولي الأمر بحالة الطالب</span>
+                            <span>
+                                إرسال إشعار <strong>وقت انتهاء الحصة الفعلي (وقت الضغط الآن)</strong> لأولياء أمور الطلاب الحاضرين + إشعار <strong>الغياب</strong> لأولياء أمور الطلاب الغائبين
+                            </span>
                         </label>
                     </div>
 

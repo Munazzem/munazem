@@ -848,6 +848,7 @@ export class ParentPushService {
     centerName: string;
     checkInTime?: Date;
     source?: string;
+    groupNames?: string[];
   }): void {
     setImmediate(() => {
       ParentPushService._sendCenterCheckIn(params).catch((err) =>
@@ -863,21 +864,33 @@ export class ParentPushService {
     centerName: string;
     checkInTime?: Date;
     source?: string;
+    groupNames?: string[];
   }): Promise<void> {
     const parentIds = await getParentsForStudent(params.studentId);
     if (parentIds.length === 0) return;
 
-    const { studentId, studentName, centerId, centerName } = params;
+    const { studentId, studentName, centerId, centerName, groupNames } = params;
     const time = params.checkInTime || new Date();
     const timeStr = formatTimeEgypt(time);
 
+    const groupsSuffix =
+      Array.isArray(groupNames) && groupNames.length > 0
+        ? ` لحضور: ${groupNames.join('، ')}`
+        : '';
+
     const title = `${studentName} — وصل السنتر 🏢`;
-    const body = `تم تسجيل دخول ${studentName} إلى سنتر ${centerName} بسلام في تمام الساعة ${timeStr}.`;
+    const body = `تم تسجيل دخول ${studentName} إلى سنتر ${centerName}${groupsSuffix} في تمام الساعة ${timeStr}.`;
 
     const deepLink = buildDeepLink(studentId, 'attendance');
     const datePart = new Date(time).toISOString().split('T')[0];
     const eventId = `center_checkin:${studentId}:${centerId}:${datePart}`;
-    const pushData = { deepLink, studentId, tab: 'attendance', type: 'CENTER_CHECKIN' };
+    const pushData = {
+      deepLink,
+      studentId,
+      tab: 'attendance',
+      type: 'CENTER_CHECKIN',
+      groupNames: groupNames || [],
+    };
 
     await Promise.allSettled(
       parentIds.map(async (parentId) => {
@@ -886,6 +899,117 @@ export class ParentPushService {
           studentId,
           centerId,
           type: ParentNotificationType.CENTER_CHECKIN,
+          title,
+          body,
+          deepLink,
+          data: pushData,
+          eventId,
+        });
+
+        if (inserted) {
+          await deliverToParent(parentId, { title, body, data: pushData });
+        }
+      })
+    );
+  }
+
+  /**
+   * Notify parents IMMEDIATELY when a student is scanned / marked present in a Center session.
+   * Idempotent per (sessionId, studentId) so duplicate scans never spam parents.
+   */
+  static notifyCenterSessionInstantAttendance(params: {
+    sessionId: string;
+    centerId: string;
+    centerName: string;
+    studentId: string;
+    studentName: string;
+    teacherName?: string;
+    subject?: string;
+    groupName?: string;
+    sessionDate: Date | string;
+    status: 'PRESENT' | 'LATE';
+    scannedAt?: Date | string | null;
+  }): void {
+    setImmediate(() => {
+      ParentPushService._sendCenterSessionInstantAttendance(params).catch((err) =>
+        logger.warn('parent_push_center_session_instant_error', {
+          err,
+          sessionId: params.sessionId,
+          studentId: params.studentId,
+        })
+      );
+    });
+  }
+
+  private static async _sendCenterSessionInstantAttendance(params: {
+    sessionId: string;
+    centerId: string;
+    centerName: string;
+    studentId: string;
+    studentName: string;
+    teacherName?: string;
+    subject?: string;
+    groupName?: string;
+    sessionDate: Date | string;
+    status: 'PRESENT' | 'LATE';
+    scannedAt?: Date | string | null;
+  }): Promise<void> {
+    const parentIds = await getParentsForStudent(params.studentId);
+    if (parentIds.length === 0) return;
+
+    const {
+      sessionId,
+      centerId,
+      centerName,
+      studentId,
+      studentName,
+      teacherName,
+      subject,
+      groupName,
+      sessionDate,
+      status,
+      scannedAt,
+    } = params;
+
+    const time = scannedAt ? new Date(scannedAt) : new Date();
+    const timeStr = formatTimeEgypt(time);
+    const subjectLabel = subject || groupName || 'الحصة الدراسية';
+    const teacherPart = teacherName ? ` مع أ/ ${teacherName}` : '';
+    const isLate = status === 'LATE';
+
+    const title = isLate
+      ? `${studentName} — حضور متأخر ⏰`
+      : `${studentName} — تم تسجيل الحضور ✅`;
+    const body = isLate
+      ? `حضر ${studentName} (متأخراً) حصة ${subjectLabel}${teacherPart} بسنتر ${centerName} في تمام الساعة ${timeStr}.`
+      : `حضر ${studentName} حصة ${subjectLabel}${teacherPart} بسنتر ${centerName} في تمام الساعة ${timeStr}.`;
+
+    const deepLink = buildDeepLink(studentId, 'attendance');
+    const eventId = `center_session_present:${sessionId}:${studentId}`;
+    const notificationType = ParentNotificationType.ATTENDANCE_PRESENT;
+
+    const pushData = {
+      deepLink,
+      studentId,
+      sessionId,
+      tab: 'attendance',
+      kind: status,
+      status,
+      scannedAt: time.toISOString(),
+      sessionDate: new Date(sessionDate).toISOString(),
+      teacherName: teacherName || centerName,
+      subject: subjectLabel,
+      groupName: groupName || null,
+      isCorrection: false,
+    };
+
+    await Promise.allSettled(
+      parentIds.map(async (parentId) => {
+        const inserted = await saveInAppNotificationSafe({
+          parentId,
+          studentId,
+          centerId,
+          type: notificationType,
           title,
           body,
           deepLink,
@@ -977,7 +1101,9 @@ export class ParentPushService {
   }
 
   /**
-   * Notify parents upon completing a Center scheduled class/session (batch).
+   * Notify parents upon completing a Center scheduled class/session (batch):
+   * - Present / Late / Excused students receive "Session Ended" notification with the exact end timestamp (completedAt).
+   * - Absent students receive "Absence" notification.
    */
   static notifyCenterSessionAttendanceBatch(params: {
     sessionId: string;
@@ -988,6 +1114,7 @@ export class ParentPushService {
     groupName?: string;
     sessionDate: Date | string;
     startTime?: string;
+    completedAt?: Date | string | null;
     items: {
       studentId: string;
       studentName: string;
@@ -1011,6 +1138,7 @@ export class ParentPushService {
     groupName?: string;
     sessionDate: Date | string;
     startTime?: string;
+    completedAt?: Date | string | null;
     items: {
       studentId: string;
       studentName: string;
@@ -1022,10 +1150,14 @@ export class ParentPushService {
       return { insertedCount: 0, pushCount: 0 };
     }
 
-    const { sessionId, centerId, centerName, teacherName, subject, groupName, sessionDate, startTime, items } = params;
+    const { sessionId, centerId, centerName, teacherName, subject, groupName, sessionDate, startTime, completedAt, items } = params;
     const teacherSig = teacherName
       ? (subject ? `أ/ ${teacherName} (${subject}) — ${centerName}` : `أ/ ${teacherName} — ${centerName}`)
       : (subject ? `${subject} — ${centerName}` : centerName);
+    const subjectLabel = subject || groupName || 'الحصة الدراسية';
+    const teacherPart = teacherName ? ` مع أ/ ${teacherName}` : '';
+    const endInstant = completedAt ? new Date(completedAt) : new Date();
+    const endTimeStr = formatTimeEgypt(endInstant);
 
     let insertedCount = 0;
     let pushCount = 0;
@@ -1034,27 +1166,44 @@ export class ParentPushService {
       const parentIds = await getParentsForStudent(item.studentId);
       if (parentIds.length === 0) continue;
 
-      const kind: AttendanceNotificationKind =
-        item.status === 'LATE'
-          ? 'LATE'
-          : item.status === 'ABSENT'
-          ? 'ABSENT'
-          : item.status === 'EXCUSED'
-          ? 'EXCUSED'
-          : 'PRESENT';
-
-      const { title, body, notificationType } = buildAttendanceContent({
-        kind,
-        studentName: item.studentName,
-        teacherSig,
-        groupName,
-        sessionDate,
-        scannedAt: item.scannedAt,
-        startTime,
-      });
-
+      const isAbsent = item.status === 'ABSENT';
       const deepLink = buildDeepLink(item.studentId, 'attendance');
-      const eventId = `center_session:${sessionId}:${item.studentId}:r0`;
+
+      let title: string;
+      let body: string;
+      let notificationType: ParentNotificationType;
+      let eventId: string;
+      let kind: AttendanceNotificationKind;
+
+      if (isAbsent) {
+        kind = 'ABSENT';
+        const content = buildAttendanceContent({
+          kind: 'ABSENT',
+          studentName: item.studentName,
+          teacherSig,
+          groupName,
+          sessionDate,
+          scannedAt: item.scannedAt,
+          startTime,
+        });
+        title = content.title;
+        body = content.body;
+        notificationType = content.notificationType;
+        eventId = `center_session_absent:${sessionId}:${item.studentId}`;
+      } else {
+        // Present / Late / Excused -> send Session Ended with exact click timestamp
+        kind =
+          item.status === 'LATE'
+            ? 'LATE'
+            : item.status === 'EXCUSED'
+            ? 'EXCUSED'
+            : 'PRESENT';
+        title = `${item.studentName} — انتهت الحصة 🏁`;
+        body = `انتهت حصة ${subjectLabel}${teacherPart} بسنتر ${centerName} في تمام الساعة ${endTimeStr}.`;
+        notificationType = ParentNotificationType.ATTENDANCE_PRESENT;
+        eventId = `center_session_ended:${sessionId}:${item.studentId}`;
+      }
+
       const pushData = {
         deepLink,
         studentId: item.studentId,
@@ -1062,11 +1211,13 @@ export class ParentPushService {
         tab: 'attendance',
         kind,
         status: item.status,
+        eventType: isAbsent ? 'SESSION_ABSENT' : 'SESSION_ENDED',
         scannedAt: item.scannedAt ? new Date(item.scannedAt).toISOString() : null,
+        completedAt: endInstant.toISOString(),
         sessionDate: new Date(sessionDate).toISOString(),
         startTime: startTime || null,
         teacherName: teacherName || centerName,
-        subject: subject || groupName || 'حصة دراسية',
+        subject: subjectLabel,
         groupName: groupName || null,
         isCorrection: false,
       };
