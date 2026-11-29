@@ -30,7 +30,14 @@ const smtpUser     = process.env.SMTP_USER     ?? 'munazzem1@gmail.com';
 const smtpPass     = process.env.SMTP_PASS     ?? '';
 const smtpFrom     = process.env.SMTP_FROM     ?? 'منظم <munazzem1@gmail.com>';
 
-
+// ── WhatsApp Cloud API (Official Meta API — completely isolated module) ─────
+const waCloudApiVersion           = process.env.WA_CLOUD_API_VERSION            ?? 'v22.0';
+const waCloudWebhookVerifyToken   = process.env.WA_CLOUD_WEBHOOK_VERIFY_TOKEN   ?? 'monazem_wa_webhook_verify';
+const waCloudEncryptionKey        = process.env.WA_CLOUD_ENCRYPTION_KEY         ?? '';
+const waCloudAppSecret            = process.env.WA_CLOUD_APP_SECRET             ?? '';
+const waCloudDefaultPhoneNumberId = process.env.WA_CLOUD_DEFAULT_PHONE_NUMBER_ID ?? '';
+const waCloudDefaultWabaId        = process.env.WA_CLOUD_DEFAULT_WABA_ID        ?? '';
+const waCloudDefaultAccessToken   = process.env.WA_CLOUD_DEFAULT_ACCESS_TOKEN   ?? '';
 
 export const envVars = {
   mongo_url,
@@ -49,4 +56,11 @@ export const envVars = {
   smtpUser,
   smtpPass,
   smtpFrom,
+  waCloudApiVersion,
+  waCloudWebhookVerifyToken,
+  waCloudEncryptionKey,
+  waCloudAppSecret,
+  waCloudDefaultPhoneNumberId,
+  waCloudDefaultWabaId,
+  waCloudDefaultAccessToken,
 };
