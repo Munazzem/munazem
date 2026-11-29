@@ -55,7 +55,11 @@ function describeEvent(entry: ActivityLogEntry): string {
         case 'student_created':
             return `تم إضافة الطالب "${(meta.studentName as string) || ''}" (${(meta.studentCode as string) || ''}) في ${(meta.groupName as string) || 'مجموعة'}`;
         case 'student_deleted':
-            return `تم حذف الطالب "${(meta.studentName as string) || ''}" (${(meta.studentCode as string) || ''})`;
+            return `تم نقل الطالب "${(meta.studentName as string) || ''}" (${(meta.studentCode as string) || ''}) إلى سلة المحذوفات`;
+        case 'student_restored':
+            return `تم استرجاع الطالب "${(meta.studentName as string) || ''}" (${(meta.studentCode as string) || ''}) من سلة المحذوفات`;
+        case 'student_permanently_deleted':
+            return `تم الحذف النهائي للطالب "${(meta.studentName as string) || ''}" (${(meta.studentCode as string) || ''})`;
         case 'payment_recorded':
             return `دفعة ${(meta.paidAmount as number)?.toLocaleString('en-US') || '0'} ج.م — ${(meta.studentName as string) || 'طالب'}`;
         case 'expense_recorded':

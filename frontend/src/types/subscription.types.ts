@@ -1,23 +1,26 @@
 export type SubscriptionStatus = 'ACTIVE' | 'EXPIRED' | 'PENDING';
-export type SubscriptionPlan = 'MINI' | 'BASIC' | 'PREMIUM';
+export type SubscriptionPlan = 'MINI' | 'BASIC' | 'PREMIUM' | 'CENTER';
 export type DurationMonths = number;
 
 export const PLAN_PRICES: Record<SubscriptionPlan, number> = {
     MINI:    500,
     BASIC:   900,
     PREMIUM: 1200,
+    CENTER:  0,
 };
 
 export const PLAN_CONFIG: Record<SubscriptionPlan, { baseStudents: number; extraPricePer100: number }> = {
     MINI:    { baseStudents: 250, extraPricePer100: 250 },
     BASIC:   { baseStudents: 500, extraPricePer100: 200 },
     PREMIUM: { baseStudents: 500, extraPricePer100: 200 },
+    CENTER:  { baseStudents: 1000, extraPricePer100: 150 },
 };
 
 export const PLAN_LABELS: Record<SubscriptionPlan, string> = {
     MINI:    'المصغرة',
     BASIC:   'الأساسية',
     PREMIUM: 'المتميزة',
+    CENTER:  'السناتر',
 };
 
 export const DURATION_LABELS: Record<number, string> = {

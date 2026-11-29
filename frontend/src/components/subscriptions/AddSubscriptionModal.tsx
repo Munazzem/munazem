@@ -29,8 +29,8 @@ import {
 } from '@/types/subscription.types';
 
 const schema = z.object({
-    teacherId: z.string().min(1, 'يرجى اختيار معلم'),
-    planTier: z.enum(['MINI', 'BASIC', 'PREMIUM'] as const),
+    teacherId: z.string().min(1, 'يرجى اختيار معلم أو سنتر'),
+    planTier: z.enum(['MINI', 'BASIC', 'PREMIUM', 'CENTER'] as const),
     isFreeTrial: z.boolean().default(false),
     durationMonths: z.number().min(1, 'المدة يجب أن تكون شهراً واحداً على الأقل').optional(),
     studentsCount: z.number().min(0, 'عدد الطلاب يجب أن يكون 0 أو أكثر').optional(),
@@ -43,6 +43,7 @@ const PLAN_CARD_STYLE: Record<SubscriptionPlan, { color: string; border: string;
     MINI:    { color: 'text-emerald-600', border: 'border-emerald-500', bg: 'bg-emerald-50'  },
     BASIC:   { color: 'text-blue-600',    border: 'border-blue-500',    bg: 'bg-blue-50'     },
     PREMIUM: { color: 'text-purple-600',  border: 'border-purple-500',  bg: 'bg-purple-50'   },
+    CENTER:  { color: 'text-indigo-600',  border: 'border-indigo-500',  bg: 'bg-indigo-50'   },
 };
 
 export function AddSubscriptionModal({ tenantId, disabled }: { tenantId?: string; disabled?: boolean } = {}) {
@@ -56,7 +57,7 @@ export function AddSubscriptionModal({ tenantId, disabled }: { tenantId?: string
     });
 
     const rawUsers = (usersData as any)?.data ?? (Array.isArray(usersData) ? usersData : []);
-    const teachers = rawUsers.filter((u: any) => u.role === 'teacher');
+    const tenants = rawUsers.filter((u: any) => u.role === 'teacher' || u.role === 'centerOwner');
 
     const form = useForm<FormValues>({
         resolver: zodResolver(schema) as any,
@@ -89,6 +90,8 @@ export function AddSubscriptionModal({ tenantId, disabled }: { tenantId?: string
         onSuccess: () => {
             toast.success('تم إضافة الاشتراك بنجاح');
             queryClient.invalidateQueries({ queryKey: QK.subscriptions.all });
+            queryClient.invalidateQueries({ queryKey: ['admin-tenants'] });
+            queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
             if (tenantId) queryClient.invalidateQueries({ queryKey: ['admin-tenant', tenantId] });
             else queryClient.invalidateQueries({ queryKey: QK.users.all });
             form.reset();
@@ -129,22 +132,33 @@ export function AddSubscriptionModal({ tenantId, disabled }: { tenantId?: string
                                     name="teacherId"
                                     render={({ field }) => (
                                         <FormItem>
-                                            <FormLabel>المعلم <span className="text-red-500">*</span></FormLabel>
-                                            <Select onValueChange={field.onChange} value={field.value}>
+                                            <FormLabel>المعلم أو السنتر <span className="text-red-500">*</span></FormLabel>
+                                            <Select
+                                                onValueChange={(val) => {
+                                                    field.onChange(val);
+                                                    const picked = tenants.find((u: any) => u._id === val);
+                                                    if (picked?.role === 'centerOwner') {
+                                                        form.setValue('planTier', 'CENTER');
+                                                    } else if (form.getValues('planTier') === 'CENTER') {
+                                                        form.setValue('planTier', 'BASIC');
+                                                    }
+                                                }}
+                                                value={field.value}
+                                            >
                                                 <FormControl>
                                                     <SelectTrigger>
-                                                        {usersLoading ? <span className="text-gray-400 text-sm">جاري التحميل...</span> : <SelectValue placeholder="اختر المعلم" />}
+                                                        {usersLoading ? <span className="text-gray-400 text-sm">جاري التحميل...</span> : <SelectValue placeholder="اختر المعلم أو السنتر" />}
                                                     </SelectTrigger>
                                                 </FormControl>
                                                 <SelectContent dir="rtl">
-                                                    {teachers.length === 0 ? (
+                                                    {tenants.length === 0 ? (
                                                         <SelectItem value="_none" disabled>
-                                                            {usersLoading ? 'جاري التحميل...' : 'لا يوجد معلمون'}
+                                                            {usersLoading ? 'جاري التحميل...' : 'لا يوجد معلمون أو سناتر'}
                                                         </SelectItem>
                                                     ) : (
-                                                        teachers.map((t: any) => (
+                                                        tenants.map((t: any) => (
                                                             <SelectItem key={t._id} value={t._id}>
-                                                                {t.name} — {t.phone}
+                                                                {t.role === 'centerOwner' ? `[سنتر] ${t.centerName || t.name}` : t.name} — {t.phone}
                                                             </SelectItem>
                                                         ))
                                                     )}
@@ -208,8 +222,8 @@ export function AddSubscriptionModal({ tenantId, disabled }: { tenantId?: string
                                 render={({ field }) => (
                                     <FormItem>
                                         <FormLabel>الباقة <span className="text-red-500">*</span></FormLabel>
-                                        <div className="grid grid-cols-3 gap-3">
-                                            {(['MINI', 'BASIC', 'PREMIUM'] as SubscriptionPlan[]).map((plan) => {
+                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                            {(['MINI', 'BASIC', 'PREMIUM', 'CENTER'] as SubscriptionPlan[]).map((plan) => {
                                                 const style = PLAN_CARD_STYLE[plan];
                                                 const isSelected = field.value === plan;
                                                 return (

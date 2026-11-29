@@ -21,10 +21,10 @@ export class SubscriptionService {
     ) {
         const teacher = await UserModel.findById(teacherId).session(session || null).lean();
         if (!teacher) {
-            throw NotFoundException({ message: 'المعلم غير موجود' });
+            throw NotFoundException({ message: 'الحساب غير موجود' });
         }
-        if (teacher.role !== UserRole.teacher) {
-            throw BadRequestException({ message: 'هذا الحساب لا يخص معلماً، لا يمكن إضافة اشتراك له' });
+        if (teacher.role !== UserRole.teacher && teacher.role !== UserRole.centerOwner) {
+            throw BadRequestException({ message: 'هذا الحساب لا يخص معلماً أو سنتر، لا يمكن إضافة اشتراك له' });
         }
 
         const planPrices = await AdminService.getPlatformSettings();

@@ -24,6 +24,7 @@ import {
     CreditCard,
     UserCheck,
     MessageSquare,
+    Cloud,
 } from 'lucide-react';
 import { useAuthStore } from '@/lib/store/auth.store';
 import { useUIStore } from '@/lib/store/ui.store';
@@ -39,40 +40,70 @@ const getNavItems = (role?: string, permissions?: any) => {
             { name: 'الاشتراكات',    href: '/dashboard/subscriptions', icon: BarChart3 },
             { name: 'إدارة المستخدمين', href: '/dashboard/users', icon: Users       },
             { name: 'قوالب الواتساب', href: '/admin/settings/templates', icon: FileText },
+            { name: 'واتساب الرسمي (Cloud)', href: '/admin/whatsapp-cloud', icon: Cloud },
             { name: 'الإعدادات',     href: '/dashboard/settings', icon: Settings    },
         ];
     }
 
     if (role === 'centerOwner') {
         return [
-            { name: 'لوحة تحكم السنتر',   href: '/center',             icon: LayoutDashboard },
-            { name: 'المعلمون',           href: '/center/teachers',    icon: GraduationCap   },
-            { name: 'الباكيدجات',         href: '/center/packages',    icon: BookOpen        },
-            { name: 'الحصص الدراسية',     href: '/center/groups',      icon: Users           },
-            { name: 'دليل الطلاب',        href: '/center/students',    icon: UserCheck       },
-            { name: 'الكارت الذكي',        href: '/center/cards',       icon: CreditCard      },
-            { name: 'الامتحانات',         href: '/exams',              icon: FileText        },
-            { name: 'الحضور والغياب',     href: '/center/attendance',  icon: CalendarCheck   },
-            { name: 'رسائل أولياء الأمور', href: '/center/messages',    icon: MessageSquare   },
-            { name: 'التقارير الشاملة',   href: '/center/reports',     icon: BarChart3       },
-            { name: 'المشرفين',           href: '/center/supervisors', icon: ShieldCheck     },
-            { name: 'الماليات والحسابات',  href: '/center/financials',  icon: Wallet          },
-            { name: 'إعدادات السنتر',     href: '/center/settings',    icon: Settings        },
+            { name: 'لوحة تحكم السنتر',   href: '/center',                  icon: LayoutDashboard },
+            { name: 'المعلمون',           href: '/center/teachers',         icon: GraduationCap   },
+            { name: 'الباكيدجات',         href: '/center/packages',         icon: BookOpen        },
+            { name: 'الحصص الدراسية',     href: '/center/groups',           icon: Users           },
+            { name: 'دليل الطلاب',        href: '/center/students',         icon: UserCheck       },
+            { name: 'شئون الطلاب',        href: '/center/students/affairs', icon: AlertTriangle   },
+            { name: 'الكارت الذكي',        href: '/center/cards',            icon: CreditCard      },
+            { name: 'الامتحانات',         href: '/exams',                   icon: FileText        },
+            { name: 'الحضور والغياب',     href: '/center/attendance',       icon: CalendarCheck   },
+            { name: 'رسائل أولياء الأمور', href: '/center/messages',         icon: MessageSquare   },
+            { name: 'التقارير الشاملة',   href: '/center/reports',          icon: BarChart3       },
+            { name: 'المشرفين',           href: '/center/supervisors',      icon: ShieldCheck     },
+            { name: 'الماليات والحسابات',  href: '/center/financials',       icon: Wallet          },
+            { name: 'إعدادات السنتر',     href: '/center/settings',         icon: Settings        },
         ];
     }
 
     if (role === 'centerSupervisor') {
-        return [
-            { name: 'لوحة تحكم السنتر',   href: '/center',             icon: LayoutDashboard },
-            { name: 'الحصص الدراسية',     href: '/center/groups',      icon: Users           },
-            { name: 'دليل الطلاب',        href: '/center/students',    icon: UserCheck       },
-            { name: 'الكارت الذكي',        href: '/center/cards',       icon: CreditCard      },
-            { name: 'الامتحانات',         href: '/exams',              icon: FileText        },
-            { name: 'الحضور والغياب',     href: '/center/attendance',  icon: CalendarCheck   },
-            { name: 'رسائل أولياء الأمور', href: '/center/messages',    icon: MessageSquare   },
-            { name: 'التقارير',          href: '/center/reports',     icon: BarChart3       },
-            { name: 'الماليات',          href: '/center/financials',  icon: Wallet          },
+        const items: any[] = [
+            { name: 'لوحة تحكم السنتر',   href: '/center',          icon: LayoutDashboard },
         ];
+        if (permissions?.canManageTeachers) {
+            items.push({ name: 'المعلمون', href: '/center/teachers', icon: GraduationCap });
+        }
+        if (permissions?.canManagePackages) {
+            items.push({ name: 'الباكيدجات', href: '/center/packages', icon: BookOpen });
+        }
+        items.push({ name: 'الحصص الدراسية', href: '/center/groups', icon: Users });
+        items.push({ name: 'دليل الطلاب', href: '/center/students', icon: UserCheck });
+        if (permissions?.canManageAffairs || permissions?.canManageStudents) {
+            items.push({ name: 'شئون الطلاب', href: '/center/students/affairs', icon: AlertTriangle });
+        }
+        if (permissions?.canManageStudents) {
+            items.push({ name: 'الكارت الذكي', href: '/center/cards', icon: CreditCard });
+        }
+        if (permissions?.canCreateExams) {
+            items.push({ name: 'الامتحانات', href: '/exams', icon: FileText });
+        }
+        if (permissions?.canViewAttendance || permissions?.canTakeAttendance) {
+            items.push({ name: 'الحضور والغياب', href: '/center/attendance', icon: CalendarCheck });
+        }
+        if (permissions?.canSendNotifications !== false) {
+            items.push({ name: 'رسائل أولياء الأمور', href: '/center/messages', icon: MessageSquare });
+        }
+        if (permissions?.canViewFinancials || permissions?.canViewAttendance || permissions?.canViewReports) {
+            items.push({ name: 'التقارير', href: '/center/reports', icon: BarChart3 });
+        }
+        if (
+            permissions?.canViewFinancials ||
+            permissions?.canViewOwnTreasury ||
+            permissions?.canViewAllFinancials ||
+            permissions?.canRecordPayments
+        ) {
+            items.push({ name: 'الماليات والخزنة', href: '/center/financials', icon: Wallet });
+        }
+        items.push({ name: 'إعدادات الحساب', href: '/center/settings', icon: Settings });
+        return items;
     }
 
     const base = [
@@ -92,8 +123,9 @@ const getNavItems = (role?: string, permissions?: any) => {
     // Teacher gets extra links: Parent Messages and Assistants Management
     if (role === 'teacher') {
         base.splice(8, 0,
-            { name: 'رسائل أولياء الأمور', href: '/messages',   icon: MessageSquare },
-            { name: 'المساعدين',           href: '/assistants', icon: ShieldCheck   }
+            { name: 'رسائل أولياء الأمور', href: '/messages',        icon: MessageSquare },
+            { name: 'واتساب الرسمي (Cloud)', href: '/whatsapp-cloud', icon: Cloud         },
+            { name: 'المساعدين',           href: '/assistants',      icon: ShieldCheck   }
         );
     }
 
@@ -127,7 +159,9 @@ export function Sidebar() {
         setIsMounted(true);
     }, []);
 
-    const navItems = getNavItems(user?.role, user?.assistantPermissions);
+    const activePermissions =
+        user?.role === 'centerSupervisor' ? user?.supervisorPermissions : user?.assistantPermissions;
+    const navItems = getNavItems(user?.role, activePermissions);
 
     const handleLogout = () => {
         logout();
@@ -189,9 +223,15 @@ export function Sidebar() {
             {/* Navigation Links */}
             <div className="flex-1 overflow-y-auto min-h-0 py-4 px-3 space-y-1">
                 {navItems.map((item) => {
-                    const isActive = item.href === '/students'
-                        ? pathname === '/students' || (pathname.startsWith('/students/') && !pathname.startsWith('/students/affairs'))
-                        : pathname === item.href || pathname.startsWith(`${item.href}/`);
+                    const isActive =
+                        item.href === '/students'
+                            ? pathname === '/students' ||
+                              (pathname.startsWith('/students/') && !pathname.startsWith('/students/affairs'))
+                            : item.href === '/center/students'
+                            ? pathname === '/center/students' ||
+                              (pathname.startsWith('/center/students/') &&
+                                  !pathname.startsWith('/center/students/affairs'))
+                            : pathname === item.href || pathname.startsWith(`${item.href}/`);
                     return (
                         <Link
                             key={item.href}

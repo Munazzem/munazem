@@ -109,15 +109,15 @@ export default function SessionsPage() {
         queryFn: () => fetchGroups({ limit: 100 }),
     });
 
-    // Auto-sync sessions and groups into IndexedDB for offline access
+    // Auto-sync sessions and groups into IndexedDB when online
     useEffect(() => {
-        if (data?.data && data.data.length > 0) {
+        if (data?.data && data.data.length > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
             OfflineStorageService.saveOfflineSessions(data.data);
         }
     }, [data?.data]);
 
     useEffect(() => {
-        if (groupsData?.data && groupsData.data.length > 0) {
+        if (groupsData?.data && groupsData.data.length > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
             OfflineStorageService.saveOfflineGroups(groupsData.data);
         }
     }, [groupsData?.data]);
@@ -363,7 +363,7 @@ export default function SessionsPage() {
                     <p className="text-sm font-medium">
                         {isViewingToday ? 'لا توجد حصص اليوم' : 'لا توجد حصص'}
                     </p>
-                {isViewingToday && canWrite && (
+                    {isViewingToday && canWrite && (
                         <p className="text-xs text-gray-400">يمكنك إنشاء حصة جديدة أو توليد حصص اليوم</p>
                     )}
                     {!isViewingToday && canWrite && (

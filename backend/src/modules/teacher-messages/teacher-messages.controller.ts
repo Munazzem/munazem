@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { TeacherMessagesService } from './teacher-messages.service.js';
 import { SuccessResponse } from '../../common/utils/response/success.responce.js';
 import { authenticate } from '../../middlewares/auth.middleware.js';
@@ -18,7 +18,7 @@ const isTest = process.env.NODE_ENV === 'test';
 export const teacherMessageLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   limit: isTest ? 1000 : 10,
-  keyGenerator: (req: Request) => (req as any).user?.userId || req.ip || 'anonymous',
+  keyGenerator: (req: Request) => (req as any).user?.userId || ipKeyGenerator(req.ip ?? 'anonymous'),
   message: { message: 'تجاوزت الحد المسموح لإرسال الرسائل (10 رسائل في الساعة)، يرجى المحاولة لاحقاً' },
   standardHeaders: true,
   legacyHeaders: false,

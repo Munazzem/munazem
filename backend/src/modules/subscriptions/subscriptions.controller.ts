@@ -79,7 +79,7 @@ router.get('/plans', SubscriptionController.getAvailablePlans);
 router.post('/', authorizeRoles(UserRole.superAdmin), validate(createSubscriptionSchema), SubscriptionController.createSubscription);
 router.get('/', authorizeRoles(UserRole.superAdmin), SubscriptionController.getAllSubscriptions);
 
-// Shared: SuperAdmin or Teacher
-router.get('/:teacherId', authorizeRoles(UserRole.superAdmin, UserRole.teacher), SubscriptionController.getTeacherSubscriptions);
+// Shared: SuperAdmin, Teacher, Center Owner, or Center Supervisor
+router.get('/:teacherId', authorizeRoles(UserRole.superAdmin, UserRole.teacher, UserRole.centerOwner, UserRole.centerSupervisor), SubscriptionController.getTeacherSubscriptions);
 
 export default router;

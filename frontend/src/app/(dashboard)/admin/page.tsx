@@ -160,21 +160,21 @@ export default function AdminOverviewPage() {
             ) : stats ? (
                 <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                     <StatCard
-                        icon={Users} label="إجمالي المعلمين" color="blue"
-                        value={stats.totalTeachers}
-                        sub={`${stats.newTeachersThisMonth} جديد هذا الشهر`}
+                        icon={Users} label="إجمالي العملاء" color="blue"
+                        value={stats.totalTenants ?? stats.totalTeachers}
+                        sub={`${stats.totalTeachers} معلم • ${stats.totalCenters ?? 0} سنتر`}
                         href="/admin/tenants"
                     />
                     <StatCard
-                        icon={UserCheck} label="معلمون نشطون" color="green"
-                        value={stats.activeTeachers}
-                        sub={`${stats.inactiveTeachers} موقوف`}
+                        icon={UserCheck} label="حسابات نشطة" color="green"
+                        value={stats.activeTenants ?? stats.activeTeachers}
+                        sub={`${stats.activeTeachers} معلم • ${stats.activeCenters ?? 0} سنتر (${stats.inactiveTenants ?? stats.inactiveTeachers} موقوف)`}
                         href="/admin/tenants?status=active"
                     />
                     <StatCard
                         icon={BookOpen} label="إجمالي الطلاب" color="purple"
                         value={stats.totalStudents}
-                        sub="في كل المجموعات"
+                        sub={`${(stats.totalTeacherStudents ?? stats.totalStudents).toLocaleString('en-US')} معلمين • ${(stats.totalCenterStudents ?? 0).toLocaleString('en-US')} سناتر`}
                     />
                     <StatCard
                         icon={TrendingUp} label="الدخل الشهري (MRR)" color="green"
@@ -197,9 +197,9 @@ export default function AdminOverviewPage() {
                         href="/admin/logs"
                     />
                     <StatCard
-                        icon={BarChart2} label="نمو المعلمين" color="gray"
-                        value={`+${stats.newTeachersThisMonth}`}
-                        sub="هذا الشهر"
+                        icon={BarChart2} label="نمو المنصة" color="gray"
+                        value={`+${stats.newTenantsThisMonth ?? stats.newTeachersThisMonth}`}
+                        sub={`${stats.newTeachersThisMonth} معلم • ${stats.newCentersThisMonth ?? 0} سنتر هذا الشهر`}
                     />
                 </div>
             ) : null}
@@ -287,7 +287,7 @@ export default function AdminOverviewPage() {
                             <div className="p-2.5 bg-indigo-50 rounded-2xl border border-indigo-100">
                                 <Users className="h-4 w-4 text-indigo-600" />
                             </div>
-                            <h2 className="text-base font-bold text-slate-800">أكثر المعلمين نشاطاً (بالطلاب)</h2>
+                            <h2 className="text-base font-bold text-slate-800">أكثر الحسابات نشاطاً (بالطلاب)</h2>
                         </div>
                         <div className="space-y-2.5">
                             {stats.topTeachers?.length === 0 ? (
@@ -304,7 +304,12 @@ export default function AdminOverviewPage() {
                                                 {idx + 1}
                                             </div>
                                             <div>
-                                                <p className="text-sm font-bold text-slate-900">{teacher.name}</p>
+                                                <div className="flex items-center gap-1.5">
+                                                    <p className="text-sm font-bold text-slate-900">{teacher.name}</p>
+                                                    {teacher.role === 'centerOwner' && (
+                                                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100">سنتر</span>
+                                                    )}
+                                                </div>
                                                 <p className="text-xs text-slate-400 font-mono mt-0.5">{teacher.phone}</p>
                                             </div>
                                         </div>

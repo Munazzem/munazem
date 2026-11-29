@@ -12,6 +12,7 @@ import { Loader2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchMe } from '@/lib/api/auth';
 import { usePresenceHeartbeat } from '@/lib/hooks/usePresenceHeartbeat';
+import { CacheWarmer } from '@/components/pwa/CacheWarmer';
 
 export function DashboardWrapper({ children }: { children: ReactNode }) {
     const { user, token, login: loginStore, logout } = useAuthStore();
@@ -23,19 +24,22 @@ export function DashboardWrapper({ children }: { children: ReactNode }) {
         setIsMounted(true);
     }, []);
 
-    // Redirect to login if mounted and no token exists
+    // Redirect to login ONLY if mounted and neither token nor persisted user exists
     useEffect(() => {
-        if (isMounted && !token) {
-            logout();
-            window.location.href = '/login';
+        if (isMounted && !token && !user) {
+            const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+            if (!isOffline) {
+                logout();
+                window.location.href = '/login';
+            }
         }
-    }, [isMounted, token, logout]);
+    }, [isMounted, token, user, logout]);
 
-    // Self-healing user query: fetches user profile whenever token is present
+    // Self-healing user query: fetches user profile whenever token is present and online
     const { data: meData, error: meError, isLoading: isMeLoading } = useQuery({
         queryKey: ['me', token],
         queryFn: fetchMe,
-        enabled: isMounted && !!token,
+        enabled: isMounted && !!token && (typeof navigator === 'undefined' || navigator.onLine),
         staleTime: 5 * 60 * 1000,
         retry: 1,
     });
@@ -58,6 +62,7 @@ export function DashboardWrapper({ children }: { children: ReactNode }) {
                 assistantPermissions: meData.assistantPermissions ?? null,
                 supervisorType: meData.supervisorType ?? null,
                 supervisorPermissions: meData.supervisorPermissions ?? null,
+                centerId: meData.centerId ?? null,
                 planTier: meData.planTier ?? null,
                 features: meData.features ?? { homeworkTracking: false },
             };
@@ -74,7 +79,10 @@ export function DashboardWrapper({ children }: { children: ReactNode }) {
                 user.role !== mappedUser.role ||
                 user.centerName !== mappedUser.centerName ||
                 user.logoUrl !== mappedUser.logoUrl ||
-                JSON.stringify(user.assistantPermissions) !== JSON.stringify(mappedUser.assistantPermissions)
+                (user as any).centerId !== mappedUser.centerId ||
+                (user as any).supervisorType !== mappedUser.supervisorType ||
+                JSON.stringify(user.assistantPermissions) !== JSON.stringify(mappedUser.assistantPermissions) ||
+                JSON.stringify(user.supervisorPermissions) !== JSON.stringify(mappedUser.supervisorPermissions)
             ) {
                 loginStore(mappedUser as any, token);
             }
@@ -112,7 +120,7 @@ export function DashboardWrapper({ children }: { children: ReactNode }) {
     }, [isMounted, token, user, isMeLoading, meData, meError, logout]);
 
     // SSR fallback and spinner while session is being loaded or recovered
-    if (!isMounted || !user || !token) {
+    if (!isMounted || !user) {
         return (
             <div className="flex h-screen w-full items-center justify-center bg-[#f9f9fb]">
                 <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -124,6 +132,7 @@ export function DashboardWrapper({ children }: { children: ReactNode }) {
         // Super Admin Layout: Top Navigation + Centered Main Content
         return (
             <div className="min-h-screen bg-[#f9f9fb] flex flex-col">
+                <CacheWarmer />
                 <SuperAdminHeader />
                 <AnnouncementsBanner />
                 <main className="flex-1 w-full max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
@@ -136,6 +145,7 @@ export function DashboardWrapper({ children }: { children: ReactNode }) {
     // Default Teacher/Assistant Layout: Sidebar + Header
     return (
         <div className="flex min-h-screen bg-[#f9f9fb] w-full max-w-full overflow-x-hidden">
+            <CacheWarmer />
             <Sidebar />
             
             {/* Main Content Area (offset by sidebar width on large screens) */}

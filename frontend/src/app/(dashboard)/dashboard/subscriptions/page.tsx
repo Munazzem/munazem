@@ -28,6 +28,7 @@ const PLAN_BADGE: Record<SubscriptionPlan, { label: string; className: string }>
     MINI:    { label: 'المصغرة',    className: 'bg-indigo-100 text-indigo-700 border-indigo-200' },
     BASIC:   { label: 'الأساسية',   className: 'bg-blue-100 text-blue-700 border-blue-200' },
     PREMIUM: { label: 'المتميزة',   className: 'bg-amber-100 text-amber-700 border-amber-200' },
+    CENTER:  { label: 'السناتر',    className: 'bg-purple-100 text-purple-700 border-purple-200' },
 };
 
 function planBadge(plan?: SubscriptionPlan) {
