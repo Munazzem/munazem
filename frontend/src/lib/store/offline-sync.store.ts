@@ -1,43 +1,99 @@
 /**
  * frontend/src/lib/store/offline-sync.store.ts
  *
- * Zustand store for managing offline attendance outbox synchronization state.
+ * Unified Zustand store for managing ALL offline synchronization state
+ * (Teacher Attendance Outbox + Generic/Center Mutations Outbox + Manual Offline Mode).
  */
 
 import { create } from 'zustand';
 import { OutboxService } from '@/lib/offline/outbox.service';
+import { OfflineStorageService } from '@/lib/offline/storage.service';
 import { syncBatchAttendance } from '@/lib/api/attendance';
 import type { SyncAttendanceRecordDTO } from '@/types/session.types';
 
+const FORCE_OFFLINE_KEY = 'munazem_force_offline_mode';
+
+function readInitialForceOffline(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+        return window.localStorage.getItem(FORCE_OFFLINE_KEY) === '1';
+    } catch {
+        return false;
+    }
+}
+
 interface OfflineSyncState {
+    /** Total pending count across BOTH attendance outbox and generic/center mutations */
     pendingCount: number;
+    pendingAttendanceCount: number;
+    pendingGenericCount: number;
     isSyncing: boolean;
     failedCount: number;
     lastSyncTime: Date | null;
+    /** Manual "Force Offline Mode" for basement/zero-reception venues (0ms local writes) */
+    forceOfflineMode: boolean;
+    setForceOfflineMode: (enabled: boolean) => void;
     refreshPendingCount: (sessionId?: string) => Promise<void>;
+    triggerFullSync: () => void;
     flushQueue: (sessionId?: string, onSuccess?: () => void) => Promise<{ synced: number; failed: number }>;
 }
 
 export const useOfflineSyncStore = create<OfflineSyncState>((set, get) => ({
     pendingCount: 0,
+    pendingAttendanceCount: 0,
+    pendingGenericCount: 0,
     isSyncing: false,
     failedCount: 0,
     lastSyncTime: null,
+    forceOfflineMode: readInitialForceOffline(),
+
+    setForceOfflineMode: (enabled: boolean) => {
+        if (typeof window !== 'undefined') {
+            try {
+                if (enabled) {
+                    window.localStorage.setItem(FORCE_OFFLINE_KEY, '1');
+                } else {
+                    window.localStorage.removeItem(FORCE_OFFLINE_KEY);
+                }
+            } catch { }
+            window.dispatchEvent(new CustomEvent('munazem:force-offline-changed', { detail: { enabled } }));
+            if (!enabled && navigator.onLine) {
+                window.dispatchEvent(new CustomEvent('munazem:trigger-sync'));
+            }
+        }
+        set({ forceOfflineMode: enabled });
+    },
+
+    triggerFullSync: () => {
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('munazem:trigger-sync'));
+        }
+    },
 
     refreshPendingCount: async (sessionId?: string) => {
-        const count = await OutboxService.getPendingCount(sessionId);
-        set({ pendingCount: count });
+        const [attCount, genericPending, genericFailed] = await Promise.all([
+            OutboxService.getPendingCount(sessionId),
+            OfflineStorageService.getPendingGenericMutations().then((l) => l.length).catch(() => 0),
+            OfflineStorageService.getFailedGenericMutations().then((l) => l.length).catch(() => 0),
+        ]);
+        set({
+            pendingAttendanceCount: attCount,
+            pendingGenericCount: genericPending,
+            pendingCount: attCount + genericPending,
+            failedCount: genericFailed,
+        });
     },
 
     flushQueue: async (sessionId?: string, onSuccess?: () => void) => {
-        if (get().isSyncing) return { synced: 0, failed: 0 };
+        if (get().isSyncing || get().forceOfflineMode) return { synced: 0, failed: 0 };
         if (typeof window !== 'undefined' && !navigator.onLine) {
             return { synced: 0, failed: 0 };
         }
 
         const pending = await OutboxService.getPendingMutations(sessionId);
         if (pending.length === 0) {
-            set({ pendingCount: 0, isSyncing: false });
+            await get().refreshPendingCount(sessionId);
+            set({ isSyncing: false });
             return { synced: 0, failed: 0 };
         }
 
@@ -67,12 +123,12 @@ export const useOfflineSyncStore = create<OfflineSyncState>((set, get) => ({
                 const records: SyncAttendanceRecordDTO[] = chunk.map(c => ({
                     clientMutationId: c.clientMutationId,
                     ...(c.studentId ? { studentId: c.studentId } : {}),
-                    ...(c.rawToken  ? { rawToken:  c.rawToken  } : {}),
-                    status:       c.status,
-                    isGuest:      c.isGuest,
+                    ...(c.rawToken ? { rawToken: c.rawToken } : {}),
+                    status: c.status,
+                    isGuest: c.isGuest,
                     homeworkDone: c.homeworkDone ?? undefined,
-                    scannedAt:    c.scannedAt,
-                    notes:        c.notes,
+                    scannedAt: c.scannedAt,
+                    notes: c.notes,
                 }));
 
                 try {
@@ -90,25 +146,21 @@ export const useOfflineSyncStore = create<OfflineSyncState>((set, get) => ({
                     await OutboxService.markMutationsFailed(clientMutationIds, errorMsg);
                     totalFailed += records.length;
 
-                    // If rate limited or server overloaded, stop hammering this pass
                     if (status === 429 || (status >= 500 && status < 600)) {
                         break;
                     }
                 }
 
-                // Breathing room delay (250ms) between chunks to avoid server load spikes
                 if (i + CHUNK_SIZE < items.length) {
                     await new Promise(r => setTimeout(r, 250));
                 }
             }
         }
 
-        const remaining = await OutboxService.getPendingCount(sessionId);
+        await get().refreshPendingCount(sessionId);
         set({
-            pendingCount: remaining,
             isSyncing: false,
             lastSyncTime: new Date(),
-            failedCount: totalFailed,
         });
 
         if (totalSynced > 0 && onSuccess) {

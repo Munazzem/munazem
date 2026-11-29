@@ -11,6 +11,7 @@ import { globalErrorHandler } from './common/utils/response/error.responce.js';
 import { envVars } from '../config/env.service.js';
 import { logger, generateRequestId } from './common/utils/logger.util.js';
 import { resolveTenant } from './middlewares/tenant.middleware.js';
+import { idempotencyMiddleware } from './middlewares/idempotency.middleware.js';
 import authRouter from './modules/authentication/auth.controller.js';
 import userRouter from './modules/users/users.controller.js';
 import subscriptionsRouter from './modules/subscriptions/subscriptions.controller.js';
@@ -25,6 +26,7 @@ import examsRouter, { aiProxyRouter }  from './modules/exams/exams.controller.js
 import parentRouter from './modules/parent/parent.controller.js';
 import adminRouter  from './modules/admin/admin.controller.js';
 import whatsappRouter from './modules/whatsapp/whatsapp.controller.js';
+import whatsappCloudRouter, { whatsappCloudWebhookRouter } from './modules/whatsapp-cloud/whatsapp-cloud.controller.js';
 import cardsRouter  from './modules/cards/cards.controller.js';
 import centersRouter from './modules/centers/centers.controller.js';
 import teacherMessagesRouter from './modules/teacher-messages/teacher-messages.controller.js';
@@ -174,7 +176,9 @@ export function createApp() {
     app.use('/auth/login', loginLimiter);
     app.use('/auth', authRouter);
     app.use('/parent', parentRouter);
+    app.use('/whatsapp-cloud/webhook', whatsappCloudWebhookRouter);
     app.use(resolveTenant);
+    app.use(idempotencyMiddleware);
     app.use('/users', userRouter);
     app.use('/subscriptions', subscriptionsRouter);
     app.use('/groups', groupsRouter);
@@ -187,6 +191,7 @@ export function createApp() {
     app.use('/exams', examsRouter);
     app.use('/exams/ai-proxy', aiProxyRouter);
     app.use('/whatsapp', whatsappRouter);
+    app.use('/whatsapp-cloud', whatsappCloudRouter);
     app.use('/admin', adminRouter);
     app.use('/cards', cardsRouter);
     app.use('/centers', centersRouter);
