@@ -112,8 +112,8 @@ adminRouter.post('/tenants/:id/activate', async (req: Request, res: Response, ne
 // ── POST /admin/tenants/:id/subscription ────────────────────────────
 adminRouter.post('/tenants/:id/subscription', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const { planTier, durationMonths, studentsCount, paymentMethod, promoCode } = req.body;
-        const data = await SubscriptionService.createSubscription(req.params['id'] as string, { planTier, durationMonths, studentsCount, paymentMethod, promoCode });
+        const { planTier, durationMonths, isFreeTrial, studentsCount, paymentMethod, promoCode } = req.body;
+        const data = await SubscriptionService.createSubscription(req.params['id'] as string, { planTier, durationMonths, isFreeTrial, studentsCount, paymentMethod, promoCode });
         return SuccessResponse({ res, data, message: 'تم إضافة الاشتراك بنجاح' });
     } catch (error) { next(error); }
 });

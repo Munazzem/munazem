@@ -4,17 +4,64 @@ export type CenterEnrollmentType = 'PACKAGE' | 'PRIVATE' | 'BOTH';
 
 export interface ISupervisorPermissions {
     canViewFinancials: boolean;
+    canViewOwnTreasury?: boolean;
+    canViewAllFinancials?: boolean;
     canRecordPayments: boolean;
     canManageExpenses: boolean;
+    canEditDeleteTransactions?: boolean;
+    canApplyDiscounts?: boolean;
     canViewReports: boolean;
     canTakeAttendance: boolean;
     canEditAttendance: boolean;
     canViewAttendance: boolean;
+    canCloseSession?: boolean;
     canManageStudents: boolean;
+    canManageAffairs?: boolean;
+    canWaiveDebt?: boolean;
     canManageTeachers: boolean;
     canManagePackages: boolean;
     canCreateExams: boolean;
     canSendNotifications: boolean;
+}
+
+export interface IAssistantTreasurySummary {
+    userId: string;
+    name: string;
+    phone: string;
+    role: string;
+    supervisorType: string;
+    isOwner: boolean;
+    isActive: boolean;
+    totalIncome: number;
+    totalExpenses: number;
+    netCollected: number;
+    totalSettled: number;
+    currentBalance: number;
+    todayIncome: number;
+    todayExpenses: number;
+    transactionCount: number;
+    settlementCount: number;
+    lastSettledAt?: string | null;
+}
+
+export interface ICenterTreasurySettlement {
+    _id: string;
+    centerId: string;
+    assistantId: { _id: string; name: string; phone?: string; supervisorType?: string } | string;
+    receivedBy: { _id: string; name: string } | string;
+    expectedAmount: number;
+    deliveredAmount: number;
+    differenceAmount: number;
+    paymentMethod: 'CASH' | 'INSTAPAY' | 'VODAFONE_CASH' | 'BANK_TRANSFER' | 'MIXED';
+    notes?: string;
+    settledAt: string;
+}
+
+export interface IAssistantTreasuriesResponse {
+    isScopedToOwnOnly: boolean;
+    myTreasury: IAssistantTreasurySummary;
+    treasuries: IAssistantTreasurySummary[];
+    settlements: ICenterTreasurySettlement[];
 }
 
 export interface ICenter {
@@ -389,6 +436,13 @@ export interface CenterCheckInGroupInfo {
     isAttended: boolean;
 }
 
+export interface CenterPreviousAttendanceInfo {
+    hasHistory: boolean;
+    lastStatus: 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED' | null;
+    lastDate: string | null;
+    label: string;
+}
+
 export interface CenterCheckInResponse {
     student: ICenterStudent;
     checkIn: ICenterCheckIn;
@@ -397,6 +451,7 @@ export interface CenterCheckInResponse {
     scheduledTodayGroups: CenterCheckInGroupInfo[];
     otherEnrolledGroups: CenterCheckInGroupInfo[];
     attendedGroupIds: string[];
+    previousAttendance?: CenterPreviousAttendanceInfo;
     financialStatus: {
         totalPaid: number;
         totalRemaining: number;
@@ -539,6 +594,7 @@ export interface CenterSessionDetailResponse {
 export interface CenterSessionAttendanceResponse {
     attendance: any;
     student: ICenterStudent;
+    previousAttendance?: CenterPreviousAttendanceInfo;
     financialStatus: {
         expectedAmount: number;
         totalExpected?: number;

@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, usePathname, useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { fetchSessionById, updateSessionStatus, deleteSession } from '@/lib/api/sessions';
 import {
@@ -102,6 +102,7 @@ const ATTENDANCE_COLORS: Record<AttendanceStatus, string> = {
 const STATUS_COLORS: Record<string, string> = {
     SCHEDULED: 'bg-blue-100 text-blue-700',
     IN_PROGRESS: 'bg-green-100 text-green-700',
+    ACTIVE: 'bg-green-100 text-green-700',
     COMPLETED: 'bg-gray-100 text-gray-600',
     CANCELLED: 'bg-red-100 text-red-600',
 };
@@ -109,6 +110,7 @@ const STATUS_COLORS: Record<string, string> = {
 const STATUS_LABELS: Record<string, string> = {
     SCHEDULED: 'مجدولة',
     IN_PROGRESS: 'جارية',
+    ACTIVE: 'جارية',
     COMPLETED: 'منتهية',
     CANCELLED: 'ملغية',
 };
@@ -122,7 +124,22 @@ function extractGroupId(gid: any): string {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 export default function SessionDetailPage() {
-    const { sessionId } = useParams<{ sessionId: string }>();
+    const rawParams = useParams<{ sessionId: string }>();
+    const pathname = usePathname();
+    const sessionId = useMemo(() => {
+        if (pathname) {
+            const m = pathname.match(/^\/sessions\/([^/]+)/);
+            if (m && m[1] && m[1] !== '__offline_id__') return decodeURIComponent(m[1]);
+        }
+        const fromParams = rawParams?.sessionId;
+        if (fromParams && fromParams !== '__offline_id__') return fromParams;
+        if (typeof window !== 'undefined') {
+            const m = window.location.pathname.match(/^\/sessions\/([^/]+)/);
+            if (m && m[1] && m[1] !== '__offline_id__') return decodeURIComponent(m[1]);
+        }
+        return fromParams || '';
+    }, [pathname, rawParams?.sessionId]);
+    const isValidSessionId = Boolean(sessionId && sessionId !== '__offline_id__');
     const router = useRouter();
     const user = useAuthStore((s) => s.user);
     const queryClient = useQueryClient();
@@ -139,7 +156,7 @@ export default function SessionDetailPage() {
 
     // Excused Absence State
     const [excuseStudent, setExcuseStudent] = useState<any | null>(null);
-    const [showAllStudents, setShowAllStudents] = useState(false);
+    const [showAllStudents, setShowAllStudents] = useState(true);
     const [scanFeedback, setScanFeedback] = useState<ScanFeedback | null>(null);
     const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
     const [paymentModalStudentId, setPaymentModalStudentId] = useState<string | null>(null);
@@ -166,15 +183,16 @@ export default function SessionDetailPage() {
     const { data: session, isLoading: sessionLoading } = useQuery({
         queryKey: QK.sessions.detail(sessionId),
         queryFn: () => fetchSessionById(sessionId),
-        refetchInterval: 30000,
+        enabled: isValidSessionId,
+        refetchInterval: typeof navigator !== 'undefined' && !navigator.onLine ? false : 30000,
     });
 
-    // Fetch attendance records (live polling every 5s when IN_PROGRESS)
+    // Fetch attendance records (live polling every 5s when IN_PROGRESS and online)
     const { data: attendanceRecords = [], isLoading: attendanceLoading } = useQuery({
         queryKey: QK.attendance.bySession(sessionId),
         queryFn: () => getSessionAttendance(sessionId),
-        refetchInterval: session?.status === 'IN_PROGRESS' ? 5000 : false,
-        enabled: !!session,
+        refetchInterval: session?.status === 'IN_PROGRESS' && (typeof navigator === 'undefined' || navigator.onLine) ? 5000 : false,
+        enabled: isValidSessionId && !!session,
     });
 
     // Fetch snapshot if completed
@@ -218,9 +236,9 @@ export default function SessionDetailPage() {
         return map;
     }, [groupCardTokens]);
 
-    // Keep IndexedDB students cache warm whenever group students load
+    // Keep IndexedDB students cache warm whenever group students load online
     useEffect(() => {
-        if (groupStudentsData?.data && groupStudentsData.data.length > 0) {
+        if (groupStudentsData?.data && groupStudentsData.data.length > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
             OfflineStorageService.saveOfflineStudents(groupStudentsData.data);
         }
     }, [groupStudentsData?.data]);
@@ -346,7 +364,12 @@ export default function SessionDetailPage() {
 
             return { previousAttendance, clientMutationId, optimisticRecord, student };
         },
-        onSuccess: (record) => {
+        onSuccess: (record, _studentId, context) => {
+            if (context?.optimisticRecord && record) {
+                queryClient.setQueryData(QK.attendance.bySession(sessionId), (prev: IAttendanceRecord[] = []) =>
+                    prev.map(r => r._id === context.optimisticRecord._id ? record : r)
+                );
+            }
             const rawId = (record.studentId as any)?._id || (record.studentId as any);
             const studentId = typeof rawId === 'string' ? rawId : rawId?.toString();
             const localStudent = groupStudentsData?.data?.find(s => s._id === studentId);
@@ -424,9 +447,10 @@ export default function SessionDetailPage() {
             }
         },
         onSettled: () => {
-            if (typeof window !== 'undefined' && navigator.onLine) {
-                queryClient.invalidateQueries({ queryKey: QK.attendance.bySession(sessionId) });
-            }
+            queryClient.invalidateQueries({ queryKey: QK.attendance.bySession(sessionId) });
+            queryClient.invalidateQueries({ queryKey: QK.sessions.detail(sessionId) });
+            queryClient.invalidateQueries({ queryKey: QK.sessions.all });
+            refreshPendingCount(sessionId).catch(() => {});
             setSearchQuery('');
         },
     });
@@ -845,12 +869,14 @@ export default function SessionDetailPage() {
     }, [alreadyRecordedIds, cardTokenMap, groupId, groupStudentsData, queryClient, recordMutation, refreshPendingCount, sessionId]);
 
     const groupName =
-        typeof session?.groupId === 'object'
-            ? (session.groupId as any).name
-            : '—';
+        (typeof session?.groupId === 'object' ? (session.groupId as any)?.name : '') ||
+        (typeof groupStudentsData?.data?.[0]?.groupId === 'object' ? (groupStudentsData.data[0].groupId as any)?.name : '') ||
+        '—';
 
     const isSessionActive =
-        session?.status === 'SCHEDULED' || session?.status === 'IN_PROGRESS';
+        session?.status === 'SCHEDULED' ||
+        session?.status === 'IN_PROGRESS' ||
+        (session?.status as string) === 'ACTIVE';
 
     if (sessionLoading) {
         return <div className="p-6"><ReportCardSkeleton /></div>;
@@ -880,15 +906,15 @@ export default function SessionDetailPage() {
         );
     }
 
-    const guestCount = attendanceRecords.filter((r) => r.isGuest).length;
-    const regularPresentCount = attendanceRecords.filter(
+    const guestCount = combinedAttendanceRecords.filter((r) => r.isGuest).length;
+    const regularPresentCount = combinedAttendanceRecords.filter(
         (r) => (r.status === 'PRESENT' || r.status === 'LATE') && !r.isGuest
     ).length;
     const presentCount = regularPresentCount + guestCount;
-    const compCount = attendanceRecords.filter(
+    const compCount = combinedAttendanceRecords.filter(
         (r) => !r.isGuest && ((r as any).isCompensated || (r.status === 'EXCUSED' && (r.notes?.includes('معوّض') || r.notes?.includes('معوض'))))
     ).length;
-    const excusedOtherCount = attendanceRecords.filter(
+    const excusedOtherCount = combinedAttendanceRecords.filter(
         (r) => r.status === 'EXCUSED' && !(r as any).isCompensated && !r.notes?.includes('معوّض') && !r.notes?.includes('معوض')
     ).length;
     const excusedCount = session.status === 'COMPLETED'
@@ -897,7 +923,7 @@ export default function SessionDetailPage() {
     
     // Enrolled students present (excluding guests) for accurate dynamic absent calculation during active session
     const groupStudentIds = new Set((groupStudentsData?.data ?? []).map((s) => s._id.toString()));
-    const enrolledPresentCount = attendanceRecords.filter((r) => {
+    const enrolledPresentCount = combinedAttendanceRecords.filter((r) => {
         if (r.status !== 'PRESENT' && r.status !== 'LATE') return false;
         if ((r as any).isGuest === true) return false;
         const sid = (r.studentId as any)?._id?.toString?.() ?? (r.studentId as any)?.toString?.() ?? '';
@@ -1130,14 +1156,14 @@ export default function SessionDetailPage() {
                                     </span>
                                 )}
                             </h3>
-                            <span className="text-sm text-gray-400">{attendanceRecords.length} سجل</span>
+                            <span className="text-sm text-gray-400">{sortedAttendanceRecords.length} سجل</span>
                         </div>
 
                         {attendanceLoading ? (
                             <div className="p-5">
                                 <TableSkeleton rows={10} columns={4} />
                             </div>
-                        ) : attendanceRecords.length === 0 ? (
+                        ) : sortedAttendanceRecords.length === 0 ? (
                             <div className="flex flex-col items-center justify-center py-12 text-gray-400 gap-2">
                                 <Users className="h-10 w-10 text-gray-200" />
                                 <p className="text-sm">لم يُسجَّل حضور بعد</p>

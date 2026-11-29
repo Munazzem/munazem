@@ -21,6 +21,7 @@ import { AddSubscriptionModal } from '@/components/subscriptions/AddSubscription
 import { EditTeacherModal } from './EditTeacherModal';
 import { DeleteTenantModal } from '@/components/admin/DeleteTenantModal';
 import { TeacherActivityLogs } from '@/components/admin/TeacherActivityLogs';
+import { AdminTeacherCloudCard } from '@/components/whatsapp-cloud/AdminTeacherCloudCard';
 import { formatStages } from '@/lib/utils/grades';
 
 function InfoRow({ label, value }: { label: string; value?: string | number | null }) {
@@ -263,6 +264,9 @@ export default function TenantDetailPage() {
                             )}
                         </div>
                     </div>
+
+                    {/* Official WhatsApp Cloud API Access Control (Isolated Module) */}
+                    <AdminTeacherCloudCard teacherId={id} />
                 </div>
             ) : (
                 <TeacherActivityLogs tenantId={id} teacherName={teacher.name} />

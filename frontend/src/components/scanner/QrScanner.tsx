@@ -1,12 +1,18 @@
 'use client';
 
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import { Html5Qrcode } from 'html5-qrcode';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { QrCode } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import {
+    SUPPORTED_BARCODE_FORMATS,
+    checkCameraSupport,
+    getCameraErrorMessage,
+    startHtml5QrcodeSafely,
+} from '@/lib/utils/camera';
 
 interface QrScannerProps {
     onScanned: (value: string) => void;
@@ -27,48 +33,56 @@ export function QrScanner({ onScanned, mode = 'actions', keepOpen = false, autoS
 
     const stopScanner = useCallback(async () => {
         if (scannerRef.current) {
-            try { await scannerRef.current.stop(); } catch { /* ignore */ }
+            const current = scannerRef.current;
             scannerRef.current = null;
+            try {
+                await current.stop();
+            } catch { /* ignore */ }
+            try {
+                current.clear();
+            } catch { /* ignore */ }
+        }
+        const el = typeof document !== 'undefined' ? document.getElementById(scannerId) : null;
+        if (el) {
+            el.style.minHeight = '';
+            el.style.height = '';
         }
         setActive(false);
-    }, []);
+    }, [scannerId]);
 
-    const startScanner = useCallback(async () => {
+    const startScanner = useCallback(async (isAutoStart = false) => {
+        if (scannerRef.current) return;
+
+        const support = checkCameraSupport();
+        if (!support.supported) {
+            if (!isAutoStart) {
+                toast.error(support.reason || 'الكاميرا غير مدعومة على هذا المتصفح');
+            }
+            return;
+        }
+
+        // Synchronously give the container non-zero height before Html5Qrcode reads clientWidth/Height
+        // without using setTimeout (which breaks iOS Safari user-gesture activation).
+        const el = typeof document !== 'undefined' ? document.getElementById(scannerId) : null;
+        if (el) {
+            el.style.minHeight = '260px';
+            el.style.height = 'auto';
+        }
+
         try {
-            if (scannerRef.current) return;
             const scanner = new Html5Qrcode(scannerId, {
-                formatsToSupport: [
-                    Html5QrcodeSupportedFormats.QR_CODE,
-                    Html5QrcodeSupportedFormats.CODE_39,
-                    Html5QrcodeSupportedFormats.CODE_128,
-                    Html5QrcodeSupportedFormats.EAN_13,
-                    Html5QrcodeSupportedFormats.EAN_8,
-                    Html5QrcodeSupportedFormats.UPC_A,
-                    Html5QrcodeSupportedFormats.UPC_E,
-                    Html5QrcodeSupportedFormats.CODE_93,
-                    Html5QrcodeSupportedFormats.CODABAR,
-                    Html5QrcodeSupportedFormats.ITF,
-                ],
+                formatsToSupport: SUPPORTED_BARCODE_FORMATS,
                 experimentalFeatures: {
                     useBarCodeDetectorIfSupported: true,
                 },
                 verbose: false,
-            } as any);
+            });
             scannerRef.current = scanner;
             scannedRef.current = false;
             setActive(true);
 
-            await scanner.start(
-                { facingMode: 'environment' },
-                {
-                    fps: 25,
-                    videoConstraints: {
-                        facingMode: { ideal: 'environment' },
-                        width:  { ideal: 1920, min: 640 },
-                        height: { ideal: 1080, min: 480 },
-                        focusMode: { ideal: 'continuous' } as any,
-                    },
-                } as any,
+            await startHtml5QrcodeSafely(
+                scanner,
                 (decoded) => {
                     const cleanDecoded = (decoded || '').replace(/^\*+|\*+$/g, '').trim();
                     if (!cleanDecoded) return;
@@ -93,17 +107,19 @@ export function QrScanner({ onScanned, mode = 'actions', keepOpen = false, autoS
                         onScanned(cleanDecoded);
                     }
                 },
-                () => {}
+                15
             );
-        } catch {
-            toast.error('تعذر تشغيل الكاميرا — تأكد من منح الإذن');
-            setActive(false);
+        } catch (err) {
+            await stopScanner();
+            if (!isAutoStart) {
+                toast.error(getCameraErrorMessage(err));
+            }
         }
     }, [isContinuous, onScanned, scannerId, stopScanner]);
 
     useEffect(() => {
         if (autoStart) {
-            startScanner();
+            startScanner(true);
         }
     }, [autoStart, startScanner]);
 
@@ -157,7 +173,7 @@ export function QrScanner({ onScanned, mode = 'actions', keepOpen = false, autoS
             ) : (
                 <button
                     type="button"
-                    onClick={startScanner}
+                    onClick={() => startScanner(false)}
                     className="w-full flex flex-col items-center justify-center gap-3 p-10 rounded-2xl bg-gradient-to-br from-primary/5 to-primary/10 border-2 border-dashed border-primary/30 hover:border-primary/60 transition-all group cursor-pointer"
                 >
                     <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center group-hover:scale-110 transition-transform">

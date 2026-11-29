@@ -98,6 +98,17 @@ const studentSchema = new Schema<IStudent>({
         default: null,
         index: true,
     },
+    // ── Soft Delete fields ──
+    deletedAt: {
+        type: Date,
+        default: null,
+        index: true,
+    },
+    deletedBy: {
+        type: Schema.Types.ObjectId,
+        ref: 'User',
+        default: null,
+    },
 }, {
     timestamps: true
 });
@@ -113,5 +124,39 @@ studentSchema.index({ studentCode: 1, teacherId: 1 }, { unique: true });
 
 // Fast queries: fetching active students in a specific group for a teacher
 studentSchema.index({ groupId: 1, teacherId: 1, isActive: 1 });
+// Fast queries: listing soft-deleted students for a teacher (trash)
+studentSchema.index({ teacherId: 1, deletedAt: -1 });
+
+// ── Soft-Delete Query Middleware ──────────────────────────────────────────────
+// Automatically exclude soft-deleted students (deletedAt != null) from all
+// standard queries unless caller explicitly filters by `deletedAt` or passes
+// `{ includeDeleted: true }` in query options.
+function excludeDeletedStudents(this: mongoose.Query<any, any>) {
+    const opts = this.getOptions() as Record<string, unknown>;
+    if (opts?.includeDeleted) return;
+    const filter = this.getFilter();
+    if (filter.deletedAt === undefined) {
+        this.where({ deletedAt: null });
+    }
+}
+
+studentSchema.pre('find', excludeDeletedStudents);
+studentSchema.pre('findOne', excludeDeletedStudents);
+studentSchema.pre('countDocuments', excludeDeletedStudents);
+studentSchema.pre('findOneAndUpdate', excludeDeletedStudents);
+
+studentSchema.pre('aggregate', function () {
+    const opts = (this as any).options || {};
+    if (opts.includeDeleted) return;
+    const pipeline = this.pipeline();
+    const firstStage = pipeline[0];
+    if (firstStage && '$match' in firstStage && firstStage.$match && 'deletedAt' in firstStage.$match) {
+        return;
+    }
+    if (firstStage && ('$geoNear' in firstStage || '$search' in firstStage)) {
+        return;
+    }
+    pipeline.unshift({ $match: { deletedAt: null } });
+});
 
 export const StudentModel: Model<IStudent> = mongoose.model<IStudent>('Student', studentSchema);

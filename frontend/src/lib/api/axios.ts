@@ -2,7 +2,9 @@ import axios from 'axios';
 import Cookies from 'js-cookie';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/lib/store/auth.store';
+import { useOfflineSyncStore } from '@/lib/store/offline-sync.store';
 import { OfflineStorageService } from '@/lib/offline/storage.service';
+import { OutboxService } from '@/lib/offline/outbox.service';
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -160,17 +162,33 @@ async function resolveOfflineData(url: string, params?: any): Promise<any | null
 
         // 5. Sessions
         if (cleanUrl === '/sessions') {
-            const sessions = await OfflineStorageService.getOfflineSessions({
-                groupId: effectiveParams?.groupId,
-                date: effectiveParams?.date,
-                status: effectiveParams?.status,
+            const [sessions, groups] = await Promise.all([
+                OfflineStorageService.getOfflineSessions({
+                    groupId: effectiveParams?.groupId,
+                    date: effectiveParams?.date,
+                    status: effectiveParams?.status,
+                }),
+                OfflineStorageService.getOfflineGroups(),
+            ]);
+            const groupMap = new Map(groups.map((g: any) => [g._id?.toString(), g]));
+            const populatedSessions = sessions.map((s: any) => {
+                const rawGid = typeof s.groupId === 'object' ? s.groupId?._id?.toString() : s.groupId?.toString();
+                const grp = rawGid ? groupMap.get(rawGid) : null;
+                const populatedGroup = grp
+                    ? { _id: grp._id, name: grp.name, gradeLevel: grp.gradeLevel, schedule: grp.schedule }
+                    : s.groupId;
+                return {
+                    ...s,
+                    status: s.status === 'ACTIVE' ? 'IN_PROGRESS' : s.status,
+                    groupId: populatedGroup,
+                };
             });
             return {
                 status: 'success',
                 message: 'تم استرجاع الحصص من الكاش المحلي',
                 data: {
-                    data: sessions,
-                    pagination: { total: sessions.length, page: 1, limit: 500, totalPages: 1 }
+                    data: populatedSessions,
+                    pagination: { total: populatedSessions.length, page: 1, limit: 500, totalPages: 1 }
                 }
             };
         }
@@ -178,10 +196,20 @@ async function resolveOfflineData(url: string, params?: any): Promise<any | null
             const id = cleanUrl.replace('/sessions/', '');
             const session = await OfflineStorageService.getOfflineSessionById(id);
             if (session) {
+                const rawGid = typeof session.groupId === 'object' ? session.groupId?._id?.toString() : session.groupId?.toString();
+                const needsPopulate = rawGid && (typeof session.groupId !== 'object' || !session.groupId?.name);
+                const grp = needsPopulate ? await OfflineStorageService.getOfflineGroupById(rawGid) : null;
+                const populatedSession = {
+                    ...session,
+                    status: session.status === 'ACTIVE' ? 'IN_PROGRESS' : session.status,
+                    groupId: grp
+                        ? { _id: grp._id, name: grp.name, gradeLevel: grp.gradeLevel, schedule: grp.schedule }
+                        : session.groupId,
+                };
                 return {
                     status: 'success',
                     message: 'تم استرجاع الحصة من الكاش المحلي',
-                    data: session
+                    data: populatedSession
                 };
             }
         }
@@ -231,14 +259,55 @@ async function resolveOfflineData(url: string, params?: any): Promise<any | null
             }
         }
 
-        // 7. Attendance for session
+        // 7. Attendance for session (merge STORES.ATTENDANCE + OutboxService so nothing is ever lost)
         if (cleanUrl.startsWith('/attendance/session/')) {
             const sessionId = cleanUrl.replace('/attendance/session/', '');
-            const records = await OfflineStorageService.getOfflineAttendanceRecords(sessionId);
+            const [storedRecords, pendingMutations] = await Promise.all([
+                OfflineStorageService.getOfflineAttendanceRecords(sessionId),
+                OutboxService.getPendingMutations(sessionId),
+            ]);
+
+            const records = Array.isArray(storedRecords) ? [...storedRecords] : [];
+            const seenStudentIds = new Set(
+                records
+                    .map((r: any) => (typeof r.studentId === 'object' ? r.studentId?._id : r.studentId)?.toString())
+                    .filter(Boolean)
+            );
+
+            const missingToSave: any[] = [];
+            for (const m of pendingMutations) {
+                const sId = (m.studentId || m.clientMutationId)?.toString();
+                if (sId && !seenStudentIds.has(sId)) {
+                    seenStudentIds.add(sId);
+                    const mappedRec = {
+                        _id: `temp-${m.clientMutationId}`,
+                        studentId: {
+                            _id: sId,
+                            studentName: m.studentName || 'طالب',
+                            studentCode: m.studentCode || '...',
+                            studentPhone: m.studentPhone || '',
+                        },
+                        sessionId: m.sessionId,
+                        status: m.status || 'PRESENT',
+                        isGuest: Boolean(m.isGuest),
+                        homeworkDone: m.homeworkDone ?? true,
+                        notes: m.notes,
+                        scannedAt: m.scannedAt,
+                        _syncStatus: m.syncStatus || 'QUEUED',
+                    };
+                    records.push(mappedRec);
+                    missingToSave.push(mappedRec);
+                }
+            }
+
+            if (missingToSave.length > 0) {
+                await OfflineStorageService.saveOfflineAttendanceRecords(missingToSave);
+            }
+
             return {
                 status: 'success',
                 message: 'تم استرجاع سجلات الحضور من الكاش المحلي',
-                data: records
+                data: records,
             };
         }
 
@@ -591,24 +660,146 @@ async function resolveOfflineData(url: string, params?: any): Promise<any | null
             };
         }
 
+        // 12.10 Center Student Affairs (/centers/students-affairs)
+        if (cleanUrl === '/centers/students-affairs') {
+            const cached = await OfflineStorageService.getOfflineCenterAffairs();
+            if (cached) {
+                return { status: 'success', data: cached };
+            }
+            return {
+                status: 'success',
+                data: {
+                    summary: { overdueCount: 0, debtCount: 0, dropoutsCount: 0, missingDataCount: 0, totalDebtAmount: 0 },
+                    overdueStudents: [],
+                    debtStudents: [],
+                    dropoutStudents: [],
+                    missingDataStudents: [],
+                },
+            };
+        }
+
+        // 12.11 Center Treasuries (/centers/financials/treasuries)
+        if (cleanUrl === '/centers/financials/treasuries') {
+            const cached = await OfflineStorageService.getOfflineCenterTreasuries();
+            if (cached) {
+                return { status: 'success', data: cached };
+            }
+            return {
+                status: 'success',
+                data: { treasuries: [], totalPendingBalance: 0 },
+            };
+        }
+
+        // 12.12 Center Smart Card Resolve (/centers/cards/resolve/:token)
+        if (cleanUrl.startsWith('/centers/cards/resolve/')) {
+            const rawInput = decodeURIComponent(cleanUrl.replace('/centers/cards/resolve/', '')).trim();
+            const [cards, studentsRes] = await Promise.all([
+                OfflineStorageService.getOfflineCenterCards(),
+                OfflineStorageService.getOfflineCenterStudents({ limit: 10000 }),
+            ]);
+            const allCenterStudents = studentsRes.data || [];
+            const matchedCard = cards.find(
+                (c: any) =>
+                    c.cardToken === rawInput ||
+                    c.cardNumber === rawInput ||
+                    c.qrToken === rawInput ||
+                    c._id === rawInput
+            );
+            const matchedStudent = matchedCard?.studentId
+                ? allCenterStudents.find((s: any) => String(s._id) === String(typeof matchedCard.studentId === 'object' ? matchedCard.studentId._id : matchedCard.studentId))
+                : allCenterStudents.find(
+                    (s: any) =>
+                        s._id === rawInput ||
+                        s.studentCode === rawInput ||
+                        s.barcode === rawInput ||
+                        s.cardToken === rawInput ||
+                        s.studentCode?.toLowerCase() === rawInput.toLowerCase()
+                );
+            if (matchedStudent) {
+                return {
+                    status: 'success',
+                    data: {
+                        cardStatus: 'LINKED',
+                        cardNumber: matchedCard?.cardNumber || matchedStudent.barcode || matchedStudent.studentCode,
+                        cardToken: matchedCard?.cardToken || matchedStudent.barcode || matchedStudent.studentCode,
+                        student: matchedStudent,
+                    },
+                };
+            }
+            return null;
+        }
+
         // 13. Dashboard Stats (/reports/dashboard)
         if (cleanUrl === '/reports/dashboard') {
             const cachedDashboard = await OfflineStorageService.getOfflineDashboardStats();
-            if (cachedDashboard) {
+            if (cachedDashboard && typeof cachedDashboard.totalStudents === 'number') {
                 return {
                     status: 'success',
                     data: cachedDashboard,
                 };
             }
-            const stats = await OfflineStorageService.getOfflineStorageStats();
+            const [allStudents, allGroups, allSessions, allFinancials, allNotebooks] = await Promise.all([
+                OfflineStorageService.getOfflineStudents(),
+                OfflineStorageService.getOfflineGroups(),
+                OfflineStorageService.getOfflineSessions(),
+                OfflineStorageService.getOfflineFinancialTransactions(),
+                OfflineStorageService.getOfflineNotebooks(),
+            ]);
+            const now = new Date();
+            const currentMonth = now.getMonth();
+            const currentYear = now.getFullYear();
+
+            const sessionsThisMonth = allSessions.filter((s: any) => {
+                if (!s.date) return false;
+                const d = new Date(s.date);
+                return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+            }).length;
+
+            let totalIncome = 0;
+            let totalExpenses = 0;
+            for (const tx of allFinancials) {
+                const amt = Number(tx.amount || tx.paidAmount || 0);
+                if (tx.type === 'EXPENSE') totalExpenses += amt;
+                else totalIncome += amt;
+            }
+
+            let totalNbQty = 0;
+            let totalNbRev = 0;
+            for (const nb of allNotebooks) {
+                const q = Number(nb.stock ?? nb.quantity ?? 0);
+                const sold = Number(nb.soldCount ?? 0);
+                const price = Number(nb.price ?? 0);
+                totalNbQty += q;
+                totalNbRev += sold * price;
+            }
+
             return {
                 status: 'success',
                 data: {
-                    studentsCount: stats.studentsCount,
-                    groupsCount: stats.groupsCount,
-                    sessionsCount: stats.sessionsCount,
-                    examsCount: stats.examsCount,
-                    notebooksCount: stats.notebooksCount,
+                    totalStudents: allStudents.length,
+                    activeStudents: allStudents.filter((s: any) => s.isActive !== false).length,
+                    totalGroups: allGroups.length,
+                    sessionsThisMonth,
+                    notebooks: {
+                        totalQuantity: totalNbQty,
+                        totalRevenue: totalNbRev,
+                    },
+                    financial: {
+                        totalIncome,
+                        totalExpenses,
+                        netBalance: totalIncome - totalExpenses,
+                    },
+                    charts: {
+                        attendanceTrend: [],
+                        monthlyRevenue: [],
+                        groupDistribution: allGroups.slice(0, 8).map((g: any) => ({
+                            name: g.name,
+                            students: g.studentsCount ?? allStudents.filter((s: any) => {
+                                const gid = typeof s.groupId === 'object' ? s.groupId?._id : s.groupId;
+                                return gid === g._id;
+                            }).length,
+                        })),
+                    },
                 },
             };
         }
@@ -622,9 +813,489 @@ async function resolveOfflineData(url: string, params?: any): Promise<any | null
                     data: cachedUnpaid,
                 };
             }
+            const allStudents = await OfflineStorageService.getOfflineStudents();
+            const unpaidList = allStudents.filter((s: any) => s.hasActiveSubscription === false);
             return {
                 status: 'success',
-                data: { totalUnpaidAmount: 0, unpaidStudentsCount: 0, students: [] },
+                data: {
+                    totalUnpaidAmount: 0,
+                    unpaidStudentsCount: unpaidList.length,
+                    count: unpaidList.length,
+                    students: unpaidList,
+                    data: unpaidList,
+                },
+            };
+        }
+
+        // 15. Group Report (/reports/group/:id)
+        if (cleanUrl.startsWith('/reports/group/') && !cleanUrl.endsWith('/pdf')) {
+            const groupId = cleanUrl.replace('/reports/group/', '');
+            const [group, groupStudents, sessions, attendanceRecords, exams] = await Promise.all([
+                OfflineStorageService.getOfflineGroupById(groupId),
+                OfflineStorageService.getOfflineStudents({ groupId }),
+                OfflineStorageService.getOfflineSessions({ groupId }),
+                OfflineStorageService.getOfflineAttendanceByGroup(groupId),
+                OfflineStorageService.getOfflineExams({ groupId }),
+            ]);
+            const completedSessions = sessions.filter((s: any) => s.status === 'COMPLETED' || s.status === 'IN_PROGRESS');
+            const totalSessCount = completedSessions.length || sessions.length || 1;
+
+            const studentStats = groupStudents.map((st: any) => {
+                const stAtt = attendanceRecords.filter((a: any) => {
+                    const sid = typeof a.studentId === 'object' ? a.studentId?._id : a.studentId;
+                    return sid === st._id;
+                });
+                const presentCount = stAtt.filter((a: any) => a.status === 'PRESENT' || a.status === 'LATE').length;
+                const absentCount = stAtt.filter((a: any) => a.status === 'ABSENT').length;
+                const attendanceRate = completedSessions.length > 0
+                    ? Math.min(100, Math.round((presentCount / totalSessCount) * 100))
+                    : 100;
+                return {
+                    _id: st._id,
+                    studentId: st._id,
+                    studentName: st.studentName,
+                    studentCode: st.studentCode,
+                    studentPhone: st.studentPhone,
+                    parentPhone: st.parentPhone,
+                    presentCount,
+                    absentCount,
+                    attendanceRate,
+                    hasActiveSubscription: st.hasActiveSubscription ?? true,
+                };
+            });
+
+            const avgAttendance = studentStats.length > 0
+                ? Math.round(studentStats.reduce((sum: number, s: any) => sum + s.attendanceRate, 0) / studentStats.length)
+                : 0;
+
+            return {
+                status: 'success',
+                data: {
+                    group: group || { _id: groupId, name: 'مجموعة (أوفلاين)', gradeLevel: '' },
+                    summary: {
+                        totalStudents: groupStudents.length,
+                        activeStudents: groupStudents.filter((s: any) => s.isActive !== false).length,
+                        totalSessions: sessions.length,
+                        completedSessions: completedSessions.length,
+                        averageAttendanceRate: avgAttendance,
+                        averageExamPercentage: 0,
+                    },
+                    students: studentStats,
+                    sessions,
+                    exams,
+                },
+            };
+        }
+
+        // 16. Financial Monthly Report (/reports/financial/monthly)
+        if (cleanUrl === '/reports/financial/monthly') {
+            const now = new Date();
+            const year = Number(params?.year || now.getFullYear());
+            const month = Number(params?.month || (now.getMonth() + 1));
+            const ledger = await OfflineStorageService.getMonthlyLedger(year, month);
+            return {
+                status: 'success',
+                data: ledger || {
+                    year,
+                    month,
+                    totalIncome: 0,
+                    totalExpenses: 0,
+                    netProfit: 0,
+                    transactions: [],
+                    byCategory: {},
+                },
+            };
+        }
+
+        // 17. Attendance Snapshot & Group History (/attendance/snapshot/:sessionId & /attendance/history/:groupId)
+        if (cleanUrl.startsWith('/attendance/snapshot/')) {
+            const sessionId = cleanUrl.replace('/attendance/snapshot/', '');
+            const [records, session] = await Promise.all([
+                OfflineStorageService.getOfflineAttendanceBySession(sessionId),
+                OfflineStorageService.getOfflineSessionById(sessionId),
+            ]);
+            const presentCount = records.filter((r: any) => r.status === 'PRESENT').length;
+            const lateCount = records.filter((r: any) => r.status === 'LATE').length;
+            const excusedCount = records.filter((r: any) => r.status === 'EXCUSED').length;
+            const absentCount = records.filter((r: any) => r.status === 'ABSENT').length;
+            const guestCount = records.filter((r: any) => r.isGuest).length;
+
+            return {
+                status: 'success',
+                data: {
+                    sessionId,
+                    date: session?.date || new Date().toISOString(),
+                    presentCount,
+                    lateCount,
+                    excusedCount,
+                    absentCount,
+                    guestCount,
+                    totalStudents: records.length,
+                    records,
+                },
+            };
+        }
+
+        if (cleanUrl.startsWith('/attendance/history/')) {
+            const groupId = cleanUrl.replace('/attendance/history/', '');
+            const records = await OfflineStorageService.getOfflineAttendanceByGroup(groupId);
+            return {
+                status: 'success',
+                data: records,
+            };
+        }
+
+        // 18. Smart Cards (/cards/*)
+        if (cleanUrl.startsWith('/cards/resolve/')) {
+            const rawInput = decodeURIComponent(cleanUrl.replace('/cards/resolve/', '')).trim();
+            const allStudents = await OfflineStorageService.getOfflineStudents();
+            const matched = allStudents.find((s: any) =>
+                s._id === rawInput ||
+                s.studentCode === rawInput ||
+                s.barcode === rawInput ||
+                (s as any).cardToken === rawInput ||
+                s.studentCode?.toLowerCase() === rawInput.toLowerCase()
+            );
+            if (matched) {
+                const gid = typeof matched.groupId === 'object' ? matched.groupId?._id : matched.groupId;
+                const grp = gid ? await OfflineStorageService.getOfflineGroupById(gid) : null;
+                const groupName = grp?.name || (typeof matched.groupId === 'object' ? matched.groupId?.name : '') || '';
+                return {
+                    status: 'success',
+                    data: {
+                        source: 'studentCode',
+                        cardStatus: 'LINKED',
+                        cardNumber: matched.barcode || matched.studentCode || matched._id,
+                        cardToken: matched.barcode || matched.studentCode || matched._id,
+                        student: {
+                            ...matched,
+                            studentId: matched._id,
+                            _id: matched._id,
+                            studentName: matched.studentName,
+                            studentCode: matched.studentCode,
+                            gradeLevel: matched.gradeLevel || grp?.gradeLevel || '',
+                            groupId: gid || '',
+                            groupName,
+                            remainingSessions: matched.remainingSessions ?? 0,
+                            totalDebt: matched.totalDebt ?? 0,
+                            hasActiveSubscription: matched.hasActiveSubscription ?? true,
+                            lastAttendanceDate: null,
+                            lastAttendanceStatus: null,
+                            lastPaymentDate: null,
+                            lastPaymentAmount: null,
+                            isActive: matched.isActive !== false,
+                        },
+                        group: grp || (typeof matched.groupId === 'object' ? matched.groupId : null),
+                        subscription: {
+                            isPaid: matched.hasActiveSubscription ?? true,
+                        },
+                    },
+                };
+            }
+            return null;
+        }
+
+        if (cleanUrl.startsWith('/cards/by-group/')) {
+            const groupId = cleanUrl.replace('/cards/by-group/', '');
+            const groupStudents = await OfflineStorageService.getOfflineStudents({ groupId });
+            const cards = groupStudents.map((s: any) => ({
+                _id: s._id,
+                studentId: s._id,
+                studentName: s.studentName,
+                studentCode: s.studentCode,
+                cardToken: s.barcode || s.studentCode || s._id,
+                status: 'ACTIVE',
+            }));
+            return {
+                status: 'success',
+                data: cards,
+            };
+        }
+
+        if (cleanUrl === '/cards/stats' || cleanUrl === '/centers/cards/stats') {
+            const stats = await OfflineStorageService.getOfflineStorageStats();
+            const count = stats.centerStudentsCount || stats.studentsCount || 0;
+            return {
+                status: 'success',
+                data: {
+                    NEW: 0,
+                    LINKED: count,
+                    DISABLED: 0,
+                    total: count,
+                    totalCards: count,
+                    activeCards: count,
+                    printedCards: count,
+                    unprintedStudents: 0,
+                    revokedCards: 0,
+                    totalBatches: 0,
+                },
+            };
+        }
+
+        if (cleanUrl === '/cards' || cleanUrl === '/centers/cards') {
+            const page = Number(params?.page) || 1;
+            const limit = Number(params?.limit) || 20;
+            const allMatched = await OfflineStorageService.getOfflineStudents({
+                search: params?.search,
+                groupId: params?.groupId,
+            });
+            const start = (page - 1) * limit;
+            const paged = allMatched.slice(start, start + limit);
+            const cards = paged.map((s: any) => ({
+                _id: s._id,
+                studentId: s,
+                studentName: s.studentName,
+                studentCode: s.studentCode,
+                cardToken: s.barcode || s.studentCode || s._id,
+                status: 'ACTIVE',
+                isPrinted: true,
+                createdAt: s.createdAt || new Date().toISOString(),
+            }));
+            return {
+                status: 'success',
+                data: cards,
+                pagination: {
+                    total: allMatched.length,
+                    page,
+                    limit,
+                    totalPages: Math.ceil(allMatched.length / limit) || 1,
+                },
+            };
+        }
+
+        if (cleanUrl === '/cards/batches' || cleanUrl === '/centers/cards/batches') {
+            return {
+                status: 'success',
+                data: [],
+                pagination: { total: 0, page: 1, limit: 20, totalPages: 1 },
+            };
+        }
+
+        if (cleanUrl === '/cards/template' || cleanUrl === '/centers/cards/template') {
+            return {
+                status: 'success',
+                data: {
+                    primaryColor: '#0f4c81',
+                    accentColor: '#3b82f6',
+                    showLogo: true,
+                    showQr: true,
+                    showStudentCode: true,
+                    showGroupName: true,
+                },
+            };
+        }
+
+        // 19. Center Today's Sessions & Session Detail (/centers/sessions/today & /centers/sessions/:groupId)
+        if (cleanUrl === '/centers/sessions/today') {
+            const dateStr = params?.date || new Date().toISOString().split('T')[0];
+            const includeAll = Boolean(params?.includeAllClasses === true || params?.includeAllClasses === 'true');
+            const [groups, teachers, studentsRes] = await Promise.all([
+                OfflineStorageService.getOfflineCenterGroups({ isActive: true }),
+                OfflineStorageService.getOfflineCenterTeachers(),
+                OfflineStorageService.getOfflineCenterStudents({ limit: 10000 }),
+            ]);
+            const allStudents = studentsRes.data || [];
+            const teacherMap = new Map(teachers.map((t: any) => [t._id, t]));
+
+            const dayNamesAr = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+            const dayNamesEn = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+            const targetDateObj = new Date(dateStr);
+            const dayIdx = isNaN(targetDateObj.getTime()) ? new Date().getDay() : targetDateObj.getDay();
+            const dayAr = dayNamesAr[dayIdx];
+            const dayEn = dayNamesEn[dayIdx];
+
+            const classes = await Promise.all(
+                groups.map(async (g: any) => {
+                    const scheduleArr = Array.isArray(g.schedule) ? g.schedule : [];
+                    const todaySlot = scheduleArr.find((slot: any) =>
+                        slot?.day === dayAr ||
+                        slot?.day === dayEn ||
+                        (typeof slot?.day === 'string' && slot.day.includes(dayAr.replace('أ', 'ا')))
+                    );
+                    const isScheduledToday = scheduleArr.length === 0 ? true : Boolean(todaySlot);
+                    const att = await OfflineStorageService.getOfflineCenterAttendanceByGroup(g._id, dateStr);
+                    const presentCount = att.filter((a: any) => a.status === 'PRESENT' || a.status === 'LATE').length;
+                    const absentCount = att.filter((a: any) => a.status === 'ABSENT').length;
+                    const enrolledCount = g.studentsCount || allStudents.filter((s: any) => {
+                        const gids = Array.isArray(s.groupIds) ? s.groupIds : (s.groupId ? [s.groupId] : []);
+                        return gids.some((id: any) => (typeof id === 'object' ? id?._id : id) === g._id);
+                    }).length;
+
+                    const teacherId = typeof g.teacherId === 'object' ? g.teacherId?._id : g.teacherId;
+                    const teacherObj = teacherMap.get(teacherId) || (typeof g.teacherId === 'object' ? g.teacherId : null);
+
+                    return {
+                        group: g,
+                        teacher: teacherObj ? { _id: teacherObj._id, name: teacherObj.name, subject: teacherObj.subject } : null,
+                        isScheduledToday: includeAll ? true : isScheduledToday,
+                        scheduledTime: todaySlot?.time || scheduleArr[0]?.time || '',
+                        session: att.length > 0 ? {
+                            _id: `offline_csess_${g._id}_${dateStr}`,
+                            status: 'IN_PROGRESS',
+                            presentCount,
+                            absentCount,
+                        } : null,
+                        stats: {
+                            totalEnrolled: enrolledCount,
+                            presentCount,
+                            absentCount,
+                            attendanceRate: enrolledCount > 0 ? Math.round((presentCount / enrolledCount) * 100) : 0,
+                        },
+                    };
+                })
+            );
+
+            return {
+                status: 'success',
+                data: {
+                    date: dateStr,
+                    dayOfWeek: dayAr,
+                    totalScheduled: classes.filter((c: any) => c.isScheduledToday).length,
+                    totalCompleted: 0,
+                    totalPresentToday: classes.reduce((s: number, c: any) => s + (c.stats?.presentCount || 0), 0),
+                    classes,
+                },
+            };
+        }
+
+        if (cleanUrl.startsWith('/centers/sessions/') && cleanUrl !== '/centers/sessions/today') {
+            const parts = cleanUrl.replace('/centers/sessions/', '').split('/');
+            const groupId = parts[0];
+            const dateStr = params?.date || new Date().toISOString().split('T')[0];
+            const [group, teachers, studentsRes, attRecords] = await Promise.all([
+                OfflineStorageService.getOfflineCenterGroupById(groupId),
+                OfflineStorageService.getOfflineCenterTeachers(),
+                OfflineStorageService.getOfflineCenterStudents({ groupId, limit: 5000 }),
+                OfflineStorageService.getOfflineCenterAttendanceByGroup(groupId, dateStr),
+            ]);
+            const enrolledStudents = studentsRes.data || [];
+            const attMap = new Map(
+                attRecords.map((a: any) => [typeof a.studentId === 'object' ? a.studentId?._id : a.studentId, a])
+            );
+
+            const studentsList = enrolledStudents.map((s: any) => {
+                const rec = attMap.get(s._id);
+                const remDebt = Number(s.remainingAmount ?? s.totalRemainingDebt ?? 0);
+                return {
+                    student: {
+                        _id: s._id,
+                        studentName: s.studentName,
+                        studentCode: s.studentCode,
+                        studentPhone: s.studentPhone,
+                        parentPhone: s.parentPhone,
+                        gradeLevel: s.gradeLevel,
+                    },
+                    attendanceStatus: rec?.status || null,
+                    checkInTime: rec?.checkInTime || rec?.createdAt || null,
+                    financialStatus: {
+                        hasDebt: remDebt > 0,
+                        totalRemaining: remDebt,
+                        totalPaid: Number(s.paidAmount ?? 0),
+                    },
+                };
+            });
+
+            const presentCount = studentsList.filter((s: any) => s.attendanceStatus === 'PRESENT' || s.attendanceStatus === 'LATE').length;
+            const absentCount = studentsList.filter((s: any) => s.attendanceStatus === 'ABSENT').length;
+            const teacherId = typeof group?.teacherId === 'object' ? group?.teacherId?._id : group?.teacherId;
+            const teacher = teachers.find((t: any) => t._id === teacherId) || null;
+
+            return {
+                status: 'success',
+                data: {
+                    session: {
+                        _id: `offline_csess_${groupId}_${dateStr}`,
+                        groupId,
+                        date: dateStr,
+                        status: 'IN_PROGRESS',
+                    },
+                    group: group || { _id: groupId, name: 'مجموعة السنتر', gradeLevel: '' },
+                    teacher,
+                    summary: {
+                        totalEnrolled: studentsList.length,
+                        presentCount,
+                        absentCount,
+                        lateCount: 0,
+                        notRecordedCount: Math.max(0, studentsList.length - presentCount - absentCount),
+                        totalDebtStudents: studentsList.filter((s: any) => s.financialStatus.hasDebt).length,
+                    },
+                    students: studentsList,
+                },
+            };
+        }
+
+        // 20. Center Reports & Student Full Profile & Financials
+        if (cleanUrl.startsWith('/centers/students/') && cleanUrl.endsWith('/full-profile')) {
+            const studentId = cleanUrl.replace('/centers/students/', '').replace('/full-profile', '');
+            const [student, enrollments, checkInsRes] = await Promise.all([
+                OfflineStorageService.getOfflineCenterStudentById(studentId),
+                OfflineStorageService.getOfflineCenterEnrollments({ studentId }),
+                OfflineStorageService.getOfflineCenterCheckIns(),
+            ]);
+            const checkInsList = Array.isArray(checkInsRes) ? checkInsRes : (checkInsRes?.checkIns || []);
+            const stCheckIns = checkInsList.filter((c: any) => {
+                const sid = typeof c.studentId === 'object' ? c.studentId?._id : c.studentId;
+                return sid === studentId;
+            });
+            return {
+                status: 'success',
+                data: {
+                    student,
+                    enrollments,
+                    attendance: stCheckIns,
+                    payments: [],
+                    summary: {
+                        totalPaid: Number(student?.paidAmount || 0),
+                        totalRemaining: Number(student?.remainingAmount || 0),
+                        totalPresent: stCheckIns.length,
+                    },
+                },
+            };
+        }
+
+        if (cleanUrl.startsWith('/centers/reports/')) {
+            const [studentsRes, groups, teachers] = await Promise.all([
+                OfflineStorageService.getOfflineCenterStudents({ limit: 5000 }),
+                OfflineStorageService.getOfflineCenterGroups(),
+                OfflineStorageService.getOfflineCenterTeachers(),
+            ]);
+            return {
+                status: 'success',
+                data: {
+                    totalStudents: studentsRes.total ?? studentsRes.data?.length ?? 0,
+                    totalGroups: groups.length,
+                    totalTeachers: teachers.length,
+                    teachers,
+                    groups,
+                },
+            };
+        }
+
+        if (cleanUrl.startsWith('/centers/financials/')) {
+            const summary = await OfflineStorageService.getOfflineCenterFinancialSummary();
+            return {
+                status: 'success',
+                data: summary || {
+                    transactions: [],
+                    totalRevenue: 0,
+                    totalExpenses: 0,
+                    netBalance: 0,
+                },
+            };
+        }
+
+        // 21. Safe Offline Fallbacks for Auxiliary Routes (Messages, Subscriptions, Announcements)
+        if (cleanUrl.startsWith('/teacher-messages') || cleanUrl.startsWith('/centers/messages') || cleanUrl.startsWith('/announcements')) {
+            return {
+                status: 'success',
+                data: [],
+            };
+        }
+
+        if (cleanUrl.startsWith('/subscriptions')) {
+            return {
+                status: 'success',
+                data: null,
             };
         }
 
@@ -669,6 +1340,8 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
                 url: cleanUrl,
                 method: 'POST',
                 data,
+                localEntityId: tempId,
+                idempotencyKey: config.headers?.['x-idempotency-key'],
                 description: `إضافة طالب: ${data.studentName || 'طالب جديد'}`,
             });
             return {
@@ -712,13 +1385,32 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
             };
         }
 
-        // 4. Create Session (POST /sessions)
+        // 4. Sessions & Attendance Mutations
+        // 4.1 Create Session (POST /sessions)
         if (cleanUrl === '/sessions' && method === 'POST') {
             const tempId = `loc_sess_${Date.now()}`;
+            const rawGroupId = typeof data.groupId === 'object' ? data.groupId?._id : data.groupId;
+            const group = rawGroupId ? await OfflineStorageService.getOfflineGroupById(rawGroupId) : null;
+            const now = new Date();
+            const todayLocal = [
+                now.getFullYear(),
+                String(now.getMonth() + 1).padStart(2, '0'),
+                String(now.getDate()).padStart(2, '0'),
+            ].join('-');
+            const sessionDate = data.date || todayLocal;
+            const isFuture = sessionDate > todayLocal;
             const localSession = {
                 _id: tempId,
                 ...data,
-                status: 'ACTIVE',
+                groupId: group
+                    ? { _id: group._id, name: group.name, gradeLevel: group.gradeLevel, schedule: group.schedule }
+                    : data.groupId,
+                date: sessionDate,
+                startTime: data.startTime || group?.schedule?.[0]?.time || '14:00',
+                status: isFuture ? 'SCHEDULED' : 'IN_PROGRESS',
+                presentCount: 0,
+                absentCount: 0,
+                totalStudents: group?.studentsCount || 0,
                 createdAt: new Date().toISOString(),
                 isOfflineCreated: true,
             };
@@ -726,8 +1418,8 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
             await OfflineStorageService.queueGenericMutation({
                 url: cleanUrl,
                 method: 'POST',
-                data,
-                description: `إنشاء حصة للمجموعة: ${data.groupId || ''}`,
+                data: { ...data, _localSessionId: tempId },
+                description: `إنشاء حصة للمجموعة: ${group?.name || data.groupId || ''}`,
             });
             return {
                 status: 'success',
@@ -736,13 +1428,430 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
             };
         }
 
+        // 4.2 Generate Today's Sessions (POST /sessions/generate/today)
+        if (cleanUrl === '/sessions/generate/today' && method === 'POST') {
+            const now = new Date();
+            const todayStr = [
+                now.getFullYear(),
+                String(now.getMonth() + 1).padStart(2, '0'),
+                String(now.getDate()).padStart(2, '0'),
+            ].join('-');
+            const todayDayIdx = now.getDay(); // 0 = Sunday ... 6 = Saturday
+            const DAY_MAP: Record<string, number> = {
+                'الأحد': 0, 'الاحد': 0, 'SUNDAY': 0,
+                'الاثنين': 1, 'الإثنين': 1, 'MONDAY': 1,
+                'الثلاثاء': 2, 'TUESDAY': 2,
+                'الأربعاء': 3, 'الاربعاء': 3, 'WEDNESDAY': 3,
+                'الخميس': 4, 'THURSDAY': 4,
+                'الجمعة': 5, 'FRIDAY': 5,
+                'السبت': 6, 'SATURDAY': 6,
+            };
+
+            const [allGroups, existingToday] = await Promise.all([
+                OfflineStorageService.getOfflineGroups(),
+                OfflineStorageService.getOfflineSessions({ date: todayStr }),
+            ]);
+            const groups = allGroups.filter((g: any) => g.isActive !== false);
+
+            let createdCount = 0;
+            let skippedCount = 0;
+
+            for (const group of groups) {
+                const scheduleArr = Array.isArray(group.schedule) ? group.schedule : [];
+                const matchingSlots = scheduleArr.filter((slot: any) => {
+                    const rawDay = (slot?.day || '').toString().trim();
+                    return DAY_MAP[rawDay] === todayDayIdx || DAY_MAP[rawDay.toUpperCase()] === todayDayIdx;
+                });
+
+                for (const slot of matchingSlots) {
+                    const slotTime = slot.time || '14:00';
+                    const alreadyExists = existingToday.some((s: any) => {
+                        const sGid = typeof s.groupId === 'object' ? s.groupId?._id : s.groupId;
+                        return sGid?.toString() === group._id?.toString() && (s.startTime === slotTime || !s.startTime);
+                    });
+
+                    if (alreadyExists) {
+                        skippedCount++;
+                        continue;
+                    }
+
+                    const tempId = `loc_sess_${Date.now()}_${createdCount}`;
+                    const newSess = {
+                        _id: tempId,
+                        groupId: {
+                            _id: group._id,
+                            name: group.name,
+                            gradeLevel: group.gradeLevel,
+                            schedule: group.schedule,
+                        },
+                        date: todayStr,
+                        startTime: slotTime,
+                        status: 'SCHEDULED',
+                        presentCount: 0,
+                        absentCount: 0,
+                        totalStudents: group.studentsCount || 0,
+                        createdAt: new Date().toISOString(),
+                        isOfflineCreated: true,
+                    };
+                    await OfflineStorageService.saveOneOfflineSession(newSess);
+                    existingToday.push(newSess);
+                    createdCount++;
+                }
+            }
+
+            await OfflineStorageService.queueGenericMutation({
+                url: cleanUrl,
+                method: 'POST',
+                data: {},
+                description: `توليد حصص اليوم (${todayStr})`,
+            });
+
+            const msg = createdCount > 0
+                ? `تم توليد ${createdCount} حصة لليوم بنجاح`
+                : skippedCount > 0
+                    ? `جميع حصص اليوم (${skippedCount}) مولدة بالفعل`
+                    : 'لا توجد مجموعات مجدولة لهذا اليوم';
+
+            return {
+                status: 'success',
+                message: msg,
+                data: {
+                    date: todayStr,
+                    createdCount,
+                    skippedCount,
+                    message: msg,
+                },
+            };
+        }
+
+        // 4.3 Update Session Status (PATCH /sessions/:id/status)
+        if (cleanUrl.startsWith('/sessions/') && cleanUrl.endsWith('/status') && method === 'PATCH') {
+            const sessionId = cleanUrl.replace('/sessions/', '').replace('/status', '');
+            const existing = await OfflineStorageService.getOfflineSessionById(sessionId);
+            const updated = {
+                ...(existing || { _id: sessionId }),
+                status: data.status || 'IN_PROGRESS',
+                updatedAt: new Date().toISOString(),
+            };
+            await OfflineStorageService.saveOneOfflineSession(updated);
+            await OfflineStorageService.queueGenericMutation({
+                url: cleanUrl,
+                method: 'PATCH',
+                data,
+                description: `تحديث حالة الحصة إلى ${data.status || ''}`,
+            });
+            return {
+                status: 'success',
+                message: 'تم تحديث حالة الحصة محلياً',
+                data: updated,
+            };
+        }
+
+        // 4.4 Delete Session (DELETE /sessions/:id)
+        if (cleanUrl.startsWith('/sessions/') && !cleanUrl.includes('/status') && method === 'DELETE') {
+            const sessionId = cleanUrl.replace('/sessions/', '');
+            await OfflineStorageService.deleteOfflineSession(sessionId);
+            if (sessionId.startsWith('loc_sess_')) {
+                const allMut = await OfflineStorageService.getPendingGenericMutations();
+                for (const m of allMut) {
+                    if (m.data?._localSessionId === sessionId || m.url.includes(sessionId)) {
+                        await OfflineStorageService.removeGenericMutation(m.id);
+                    }
+                }
+            } else {
+                await OfflineStorageService.queueGenericMutation({
+                    url: cleanUrl,
+                    method: 'DELETE',
+                    description: `حذف الحصة: ${sessionId}`,
+                });
+            }
+            return {
+                status: 'success',
+                message: 'تم حذف الحصة محلياً بنجاح',
+            };
+        }
+
+        // 4.5 Record Attendance (POST /attendance & POST /attendance/manual/:studentId)
+        if ((cleanUrl === '/attendance' || cleanUrl.startsWith('/attendance/manual/')) && method === 'POST') {
+            const studentId = cleanUrl.startsWith('/attendance/manual/')
+                ? cleanUrl.replace('/attendance/manual/', '')
+                : data.studentId;
+            const sessionId = data.sessionId || '';
+            const [student, session, existingAtt] = await Promise.all([
+                studentId ? OfflineStorageService.getOfflineStudentById(studentId) : Promise.resolve(null),
+                sessionId ? OfflineStorageService.getOfflineSessionById(sessionId) : Promise.resolve(null),
+                sessionId ? OfflineStorageService.getOfflineAttendanceRecords(sessionId) : Promise.resolve([]),
+            ]);
+
+            const studentGroupId = typeof student?.groupId === 'object' ? student?.groupId?._id : student?.groupId;
+            const sessionGroupId = typeof session?.groupId === 'object' ? session?.groupId?._id : session?.groupId;
+            const isGuest = Boolean(studentGroupId && sessionGroupId && studentGroupId.toString() !== sessionGroupId.toString());
+
+            const prevRec = existingAtt.find((r: any) => {
+                const rSid = typeof r.studentId === 'object' ? r.studentId?._id : r.studentId;
+                return rSid?.toString() === studentId?.toString();
+            });
+
+            const clientMutationId = prevRec?._id
+                ? prevRec._id.toString().replace(/^temp-/, '')
+                : `mut-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+            const recId = `temp-${clientMutationId}`;
+            const scannedAt = new Date().toISOString();
+            const populatedRecord = {
+                _id: recId,
+                sessionId,
+                studentId: student
+                    ? {
+                        _id: student._id,
+                        studentName: student.studentName,
+                        studentCode: student.studentCode,
+                        studentPhone: student.studentPhone,
+                        totalDebt: student.totalDebt ?? 0,
+                        hasActiveSubscription: student.hasActiveSubscription ?? true,
+                    }
+                    : {
+                        _id: studentId,
+                        studentName: 'طالب',
+                        studentCode: '...',
+                    },
+                status: data.status || 'PRESENT',
+                isGuest,
+                homeworkDone: data.homeworkDone ?? true,
+                notes: data.notes,
+                scannedAt,
+                _syncStatus: 'QUEUED',
+                financialStatus: student
+                    ? {
+                        hasOutstandingFees: (student.totalDebt && student.totalDebt > 0) || student.hasActiveSubscription === false,
+                        debtAmount: student.totalDebt || 0,
+                    }
+                    : undefined,
+            };
+
+            await OfflineStorageService.saveOfflineAttendanceRecords([populatedRecord]);
+
+            if (session) {
+                const updatedSession = {
+                    ...session,
+                    status: session.status === 'SCHEDULED' || session.status === 'ACTIVE' ? 'IN_PROGRESS' : session.status,
+                    presentCount: !prevRec ? (session.presentCount || 0) + 1 : (session.presentCount || 1),
+                };
+                await OfflineStorageService.saveOneOfflineSession(updatedSession);
+            }
+
+            if (sessionId && cleanUrl === '/attendance') {
+                // Enqueue into batch-sync Outbox (syncs in chunks of 25 via /attendance/batch-sync to protect the server)
+                await OutboxService.enqueueAttendance({
+                    clientMutationId,
+                    sessionId,
+                    studentId,
+                    studentName: student?.studentName || 'طالب',
+                    studentCode: student?.studentCode || '...',
+                    studentPhone: student?.studentPhone || '',
+                    status: data.status || 'PRESENT',
+                    isGuest,
+                    homeworkDone: data.homeworkDone ?? true,
+                    notes: data.notes,
+                    scannedAt,
+                    createdAt: Date.now(),
+                    syncStatus: 'QUEUED',
+                    retryCount: 0,
+                });
+            } else {
+                await OfflineStorageService.queueGenericMutation({
+                    url: cleanUrl,
+                    method: 'POST',
+                    data,
+                    description: `تسجيل حضور الطالب: ${student?.studentName || studentId}`,
+                });
+            }
+
+            return {
+                status: 'success',
+                message: 'تم تسجيل الحضور محلياً بنجاح',
+                data: populatedRecord,
+            };
+        }
+
+        // 4.6 Update or Adjust Attendance (PATCH /attendance/:id & PATCH /attendance/session/:sessionId/adjust)
+        if (cleanUrl.startsWith('/attendance/') && method === 'PATCH') {
+            if (cleanUrl.endsWith('/adjust')) {
+                const sessionId = cleanUrl.replace('/attendance/session/', '').replace('/adjust', '');
+                const records = await OfflineStorageService.getOfflineAttendanceRecords(sessionId);
+                const target = records.find((r: any) => {
+                    const rSid = typeof r.studentId === 'object' ? r.studentId?._id : r.studentId;
+                    return rSid?.toString() === data.studentId?.toString();
+                });
+                if (target) {
+                    const updated = {
+                        ...target,
+                        ...(data.status ? { status: data.status } : {}),
+                        ...(data.notes !== undefined ? { notes: data.notes } : {}),
+                        ...(data.homeworkDone !== undefined ? { homeworkDone: data.homeworkDone } : {}),
+                    };
+                    await OfflineStorageService.saveOfflineAttendanceRecords([updated]);
+                }
+                await OfflineStorageService.queueGenericMutation({
+                    url: cleanUrl,
+                    method: 'PATCH',
+                    data,
+                    description: `تعديل حضور الطالب في الحصة: ${sessionId}`,
+                });
+                return {
+                    status: 'success',
+                    message: 'تم تعديل الحضور محلياً بنجاح',
+                    data: { success: true, message: 'تم تعديل الحضور محلياً بنجاح', record: target },
+                };
+            } else {
+                const attendanceId = cleanUrl.replace('/attendance/', '');
+                const dbSessionRecords = await OfflineStorageService.getOfflineSessions();
+                let updatedRec: any = null;
+                for (const s of dbSessionRecords) {
+                    const recs = await OfflineStorageService.getOfflineAttendanceRecords(s._id);
+                    const match = recs.find((r: any) => r._id === attendanceId);
+                    if (match) {
+                        updatedRec = {
+                            ...match,
+                            ...(data.status ? { status: data.status } : {}),
+                            ...(data.notes !== undefined ? { notes: data.notes } : {}),
+                            ...(data.homeworkDone !== undefined ? { homeworkDone: data.homeworkDone } : {}),
+                        };
+                        await OfflineStorageService.saveOfflineAttendanceRecords([updatedRec]);
+                        break;
+                    }
+                }
+                if (attendanceId.startsWith('temp-') || attendanceId.startsWith('loc_att_')) {
+                    const clientMutationId = attendanceId.replace(/^temp-/, '');
+                    await OutboxService.updateMutation(clientMutationId, {
+                        ...(data.status ? { status: data.status } : {}),
+                        ...(data.notes !== undefined ? { notes: data.notes } : {}),
+                        ...(data.homeworkDone !== undefined ? { homeworkDone: data.homeworkDone } : {}),
+                    });
+                } else {
+                    await OfflineStorageService.queueGenericMutation({
+                        url: cleanUrl,
+                        method: 'PATCH',
+                        data,
+                        description: `تحديث حالة الحضور: ${attendanceId}`,
+                    });
+                }
+                return {
+                    status: 'success',
+                    message: 'تم تحديث حالة الحضور محلياً',
+                    data: updatedRec || { _id: attendanceId, ...data },
+                };
+            }
+        }
+
+        // 4.7 Complete Session (POST /attendance/session/:sessionId/complete)
+        if (cleanUrl.startsWith('/attendance/session/') && cleanUrl.endsWith('/complete') && method === 'POST') {
+            const sessionId = cleanUrl.replace('/attendance/session/', '').replace('/complete', '');
+            const session = await OfflineStorageService.getOfflineSessionById(sessionId);
+            const records = await OfflineStorageService.getOfflineAttendanceRecords(sessionId);
+            const groupId = typeof session?.groupId === 'object' ? session?.groupId?._id : session?.groupId;
+            const groupStudents = groupId ? await OfflineStorageService.getOfflineStudents({ groupId }) : [];
+
+            const recordedIds = new Set(
+                records.map((r: any) => (typeof r.studentId === 'object' ? r.studentId?._id : r.studentId)?.toString())
+            );
+            const presentStudents = records
+                .filter((r: any) => r.status === 'PRESENT' || r.status === 'LATE' || r.status === 'EXCUSED')
+                .map((r: any) => ({
+                    studentId: typeof r.studentId === 'object' ? r.studentId?._id : r.studentId,
+                    studentName: typeof r.studentId === 'object' ? r.studentId?.studentName : 'طالب',
+                    studentCode: typeof r.studentId === 'object' ? r.studentId?.studentCode : '',
+                    status: r.status,
+                    scannedAt: r.scannedAt,
+                }));
+            const absentStudents = groupStudents
+                .filter((s: any) => !recordedIds.has(s._id?.toString()))
+                .map((s: any) => ({
+                    studentId: s._id,
+                    studentName: s.studentName,
+                    studentCode: s.studentCode,
+                    parentPhone: s.parentPhone,
+                }));
+
+            const updatedSession = {
+                ...(session || { _id: sessionId }),
+                status: 'COMPLETED',
+                presentCount: presentStudents.length,
+                absentCount: absentStudents.length,
+            };
+            await OfflineStorageService.saveOneOfflineSession(updatedSession);
+
+            await OfflineStorageService.queueGenericMutation({
+                url: cleanUrl,
+                method: 'POST',
+                data: {},
+                description: `إنهاء الحصة وإصدار التقرير: ${sessionId}`,
+            });
+
+            const snapshot = {
+                _id: `offline_snap_${sessionId}`,
+                sessionId,
+                groupId: groupId || '',
+                date: session?.date || new Date().toISOString(),
+                presentCount: presentStudents.length,
+                absentCount: absentStudents.length,
+                lateCount: records.filter((r: any) => r.status === 'LATE').length,
+                totalCount: groupStudents.length || presentStudents.length + absentStudents.length,
+                presentStudents,
+                absentStudents,
+            };
+
+            return {
+                status: 'success',
+                message: 'تم إنهاء الحصة محلياً وسيتم المزامنة عند عودة الإنترنت',
+                data: {
+                    session: { _id: sessionId, status: 'COMPLETED' },
+                    snapshot,
+                },
+            };
+        }
+
         // 5. Financials & Payments Mutations (Subscriptions, Notebooks, Expenses, Debts)
+        const resolveStudentSubscriptionAmount = async (studentId: string, explicitAmount?: any, discountAmount?: any): Promise<number> => {
+            const discount = Number(discountAmount) || 0;
+            if (explicitAmount !== undefined && explicitAmount !== null && explicitAmount !== '' && !isNaN(Number(explicitAmount)) && Number(explicitAmount) > 0) {
+                return Math.max(0, Number(explicitAmount));
+            }
+            const [student, priceSettings] = await Promise.all([
+                studentId ? OfflineStorageService.getOfflineStudentById(studentId) : Promise.resolve(undefined),
+                OfflineStorageService.getPriceSettings(),
+            ]);
+            let grade = student?.gradeLevel || (typeof student?.groupId === 'object' ? student?.groupId?.gradeLevel : '');
+            if (!grade && student?.groupId && typeof student.groupId === 'string') {
+                const grp = await OfflineStorageService.getOfflineGroupById(student.groupId);
+                grade = grp?.gradeLevel || '';
+            }
+            const pricesList: any[] = Array.isArray(priceSettings?.prices) ? priceSettings.prices : [];
+            const matchedPrice =
+                pricesList.find((p: any) => p.gradeLevel === grade || p.gradeLevel?.trim() === grade?.trim()) ||
+                pricesList.find((p: any) => grade && (p.gradeLevel?.includes(grade) || grade.includes(p.gradeLevel))) ||
+                pricesList[0];
+            const baseAmount = Number(matchedPrice?.amount ?? matchedPrice?.price ?? student?.subscriptionPrice ?? 0);
+            return Math.max(0, baseAmount - discount);
+        };
+
+        const resolveNotebookSaleAmount = async (notebookId: string, explicitAmount?: any, quantity?: any, discountAmount?: any): Promise<number> => {
+            if (explicitAmount !== undefined && explicitAmount !== null && explicitAmount !== '' && !isNaN(Number(explicitAmount)) && Number(explicitAmount) > 0) {
+                return Math.max(0, Number(explicitAmount));
+            }
+            const nb = notebookId ? await OfflineStorageService.getOfflineNotebookById(notebookId) : undefined;
+            const unitPrice = Number(nb?.price) || 0;
+            const qty = Math.max(1, Number(quantity) || 1);
+            const discount = Number(discountAmount) || 0;
+            return Math.max(0, unitPrice * qty - discount);
+        };
+
         // 5.1 Single Subscription (POST /payments/subscription)
         if (cleanUrl === '/payments/subscription' && method === 'POST') {
+            const resolvedAmount = await resolveStudentSubscriptionAmount(data.studentId, data.paidAmount ?? data.customAmount, data.discountAmount);
             const tx = await OfflineStorageService.recordOfflineTransaction({
                 type: 'INCOME',
                 category: 'SUBSCRIPTION',
-                paidAmount: Number(data.paidAmount) || 0,
+                paidAmount: resolvedAmount,
                 studentId: data.studentId,
                 description: data.description,
                 date: data.date,
@@ -751,7 +1860,7 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
                 url: cleanUrl,
                 method: 'POST',
                 data,
-                description: `تسجيل اشتراك بمبلغ ${data.paidAmount || 0} ج للـطالب: ${tx.studentName || ''}`,
+                description: `تسجيل اشتراك بمبلغ ${resolvedAmount} ج للـطالب: ${tx.studentName || ''}`,
             });
             return {
                 status: 'success',
@@ -763,21 +1872,23 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
         // 5.2 Batch Subscription (POST /payments/subscription/batch)
         if (cleanUrl === '/payments/subscription/batch' && method === 'POST') {
             const studentIds: string[] = Array.isArray(data.studentIds) ? data.studentIds : [];
-            const customAmount = Number(data.customAmount) || 0;
             const results: any[] = [];
+            let totalPaid = 0;
             for (const sId of studentIds) {
+                const studentAmount = await resolveStudentSubscriptionAmount(sId, data.customAmount ?? data.paidAmount, data.discountAmount);
                 const tx = await OfflineStorageService.recordOfflineTransaction({
                     type: 'INCOME',
                     category: 'SUBSCRIPTION',
-                    paidAmount: customAmount,
+                    paidAmount: studentAmount,
                     studentId: sId,
                     description: data.description,
                     date: data.date,
                 });
+                totalPaid += studentAmount;
                 results.push({
                     studentId: sId,
                     studentName: tx.studentName,
-                    paidAmount: customAmount,
+                    paidAmount: studentAmount,
                     status: 'success',
                 });
             }
@@ -785,7 +1896,7 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
                 url: cleanUrl,
                 method: 'POST',
                 data,
-                description: `تسجيل ${studentIds.length} اشتراك مجمع أوفلاين`,
+                description: `تسجيل ${studentIds.length} اشتراك مجمع أوفلاين (إجمالي ${totalPaid} ج)`,
             });
             return {
                 status: 'success',
@@ -794,7 +1905,7 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
                     results,
                     successCount: studentIds.length,
                     failCount: 0,
-                    totalPaid: customAmount * studentIds.length,
+                    totalPaid,
                 },
             };
         }
@@ -802,10 +1913,11 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
         // 5.3 Notebook Sale & Reservation (POST /payments/notebook, /payments/notebook/reserve)
         if ((cleanUrl === '/payments/notebook' || cleanUrl === '/payments/notebook/reserve') && method === 'POST') {
             const isReservation = cleanUrl.includes('reserve');
+            const resolvedAmount = await resolveNotebookSaleAmount(data.notebookId, data.paidAmount, data.quantity, data.discountAmount);
             const tx = await OfflineStorageService.recordOfflineTransaction({
                 type: 'INCOME',
                 category: isReservation ? 'NOTEBOOK_RESERVATION' : 'NOTEBOOK_SALE',
-                paidAmount: Number(data.paidAmount) || 0,
+                paidAmount: resolvedAmount,
                 studentId: data.studentId,
                 description: data.description || (isReservation ? 'حجز مذكرة' : 'بيع مذكرة'),
                 date: data.date,
@@ -814,7 +1926,7 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
                 url: cleanUrl,
                 method: 'POST',
                 data,
-                description: `${isReservation ? 'حجز' : 'بيع'} مذكرة بمبلغ ${data.paidAmount || 0} ج للـطالب: ${tx.studentName || ''}`,
+                description: `${isReservation ? 'حجز' : 'بيع'} مذكرة بمبلغ ${resolvedAmount} ج للـطالب: ${tx.studentName || ''}`,
             });
             return {
                 status: 'success',
@@ -826,9 +1938,10 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
         // 5.4 Batch Notebook Sales & Reservations
         if ((cleanUrl === '/payments/notebook/batch' || cleanUrl === '/payments/notebook/reserve/batch') && method === 'POST') {
             const studentIds: string[] = Array.isArray(data.studentIds) ? data.studentIds : [];
-            const amount = Number(data.paidAmount) || 0;
+            const amount = await resolveNotebookSaleAmount(data.notebookId, data.paidAmount, data.quantity, data.discountAmount);
             const isReservation = cleanUrl.includes('reserve');
             const results: any[] = [];
+            let totalPaid = 0;
             for (const sId of studentIds) {
                 const tx = await OfflineStorageService.recordOfflineTransaction({
                     type: 'INCOME',
@@ -838,6 +1951,7 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
                     description: data.description || (isReservation ? 'حجز مذكرة' : 'بيع مذكرة'),
                     date: data.date,
                 });
+                totalPaid += amount;
                 results.push({
                     studentId: sId,
                     studentName: tx.studentName,
@@ -858,7 +1972,7 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
                     results,
                     successCount: studentIds.length,
                     failCount: 0,
-                    totalPaid: amount * studentIds.length,
+                    totalPaid,
                 },
             };
         }
@@ -1234,9 +2348,104 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
 
         // ── Center Offline Mutations ─────────────────────────────────────────
 
+        // C0. Center Class Session Scan / Attendance (POST /centers/sessions/:sessionId/attendance)
+        const centerSessAttMatch = cleanUrl.match(/^\/centers\/sessions\/([^/]+)\/attendance$/);
+        if (centerSessAttMatch && method === 'POST') {
+            const sessionIdOrGroupId = centerSessAttMatch[1];
+            const dateStr = data.date || new Date().toISOString().split('T')[0];
+            const scannedAt = data.scannedAt || new Date().toISOString();
+            const rawInput = String(data.studentIdOrCode || data.studentId || '').trim();
+            const [studentsRes, cards] = await Promise.all([
+                OfflineStorageService.getOfflineCenterStudents({ limit: 10000 }),
+                OfflineStorageService.getOfflineCenterCards(),
+            ]);
+            const allCenterStudents = studentsRes.data || [];
+            const matchedCard = cards.find(
+                (c: any) => c.cardToken === rawInput || c.cardNumber === rawInput || c.qrToken === rawInput
+            );
+            const matchedStudent = matchedCard?.studentId
+                ? allCenterStudents.find(
+                    (s: any) =>
+                        String(s._id) ===
+                        String(typeof matchedCard.studentId === 'object' ? matchedCard.studentId._id : matchedCard.studentId)
+                )
+                : allCenterStudents.find(
+                    (s: any) =>
+                        String(s._id) === rawInput ||
+                        s.studentCode === rawInput ||
+                        s.barcode === rawInput ||
+                        s.studentPhone === rawInput ||
+                        s.studentCode?.toLowerCase() === rawInput.toLowerCase()
+                );
+
+            const resolvedStudentId = matchedStudent?._id || rawInput;
+            const tempRecId = `loc_ca_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            const attRecord = {
+                _id: tempRecId,
+                groupId: sessionIdOrGroupId.replace(/^offline_csess_/, '').split('_')[0],
+                centerGroupId: sessionIdOrGroupId.replace(/^offline_csess_/, '').split('_')[0],
+                studentId: resolvedStudentId,
+                status: data.status || 'PRESENT',
+                source: data.source || 'QR_SCAN',
+                notes: data.notes || '',
+                date: dateStr,
+                scannedAt,
+                createdAt: scannedAt,
+                isOfflineCreated: true,
+            };
+            await OfflineStorageService.saveOneOfflineCenterAttendance(attRecord);
+            await OfflineStorageService.queueGenericMutation({
+                url: cleanUrl,
+                method: 'POST',
+                data: { ...data, scannedAt },
+                capturedAt: scannedAt,
+                idempotencyKey: config.headers?.['x-idempotency-key'],
+                description: `تحضير حصة سنتر: ${matchedStudent?.studentName || rawInput}`,
+            });
+
+            const remDebt = Number(matchedStudent?.remainingAmount ?? matchedStudent?.totalRemainingDebt ?? 0);
+            return {
+                status: 'success',
+                message: 'تم تسجيل حضور الحصة محلياً وسيتم المزامنة تلقائياً',
+                data: {
+                    attendance: attRecord,
+                    student: matchedStudent || {
+                        _id: resolvedStudentId,
+                        studentName: rawInput,
+                        studentCode: rawInput,
+                    },
+                    financialStatus: {
+                        hasDebt: remDebt > 0,
+                        totalRemaining: remDebt,
+                        totalPaid: Number(matchedStudent?.paidAmount ?? 0),
+                    },
+                    previousSessionAttendance: null,
+                    isOffline: true,
+                },
+            };
+        }
+
+        // C0.1 Complete Center Class Session (POST /centers/sessions/:sessionId/complete)
+        const centerSessCompleteMatch = cleanUrl.match(/^\/centers\/sessions\/([^/]+)\/complete$/);
+        if (centerSessCompleteMatch && method === 'POST') {
+            await OfflineStorageService.queueGenericMutation({
+                url: cleanUrl,
+                method: 'POST',
+                data,
+                idempotencyKey: config.headers?.['x-idempotency-key'],
+                description: `إنهاء حصة السنتر وترحيل الغياب`,
+            });
+            return {
+                status: 'success',
+                message: 'تم جدولة إنهاء الحصة محلياً وسيتم إرسال إشعارات الغياب فور عودة الاتصال',
+                data: { completed: true, completedAt: new Date().toISOString(), isOffline: true },
+            };
+        }
+
         // C1. Gate Check-In (POST /centers/attendance/check-in)
         if (cleanUrl === '/centers/attendance/check-in' && method === 'POST') {
-            const checkInRes = await OfflineStorageService.recordOfflineGateCheckIn(data);
+            const scannedAt = data.scannedAt || new Date().toISOString();
+            const checkInRes = await OfflineStorageService.recordOfflineGateCheckIn({ ...data, scannedAt });
             return {
                 status: 'success',
                 message: checkInRes.isNewCheckIn ? 'تم تسجيل حضور الطالب بنجاح محلياً' : 'الطالب مسجل حضور بالفعل اليوم',
@@ -1340,6 +2549,8 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
                 url: cleanUrl,
                 method: 'POST',
                 data,
+                localEntityId: tempId,
+                idempotencyKey: config.headers?.['x-idempotency-key'],
                 description: `تسجيل طالب سنتر: ${data.studentName || ''}`,
             });
             return {
@@ -1640,6 +2851,7 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
             url: cleanUrl,
             method,
             data,
+            idempotencyKey: config.headers?.['x-idempotency-key'],
             description: `عملية ${method} على ${cleanUrl}`,
         });
 
@@ -1655,17 +2867,46 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
 }
 
 /**
+ * Fast-Offline Circuit Breaker for Mobile "Lie-Fi" (when navigator.onLine is true
+ * even though the Wi-Fi router has no internet or cellular signal is dead),
+ * plus support for Manual "Force Offline Mode" in zero-signal venues.
+ */
+let degradedOfflineUntil = 0;
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => {
+        degradedOfflineUntil = 0;
+    });
+}
+
+function isForceOfflineEnabled(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+        return useOfflineSyncStore.getState().forceOfflineMode;
+    } catch {
+        return false;
+    }
+}
+
+function isEffectivelyOffline(): boolean {
+    if (isForceOfflineEnabled()) return true;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+    return Date.now() < degradedOfflineUntil;
+}
+
+/**
  * Global Axios Instance for Client-Side Fetching (CSR)
- * It automatically attaches the JWT token to every request if available.
+ * It automatically attaches the JWT token & X-Idempotency-Key to every request if available.
  */
 export const apiClient = axios.create({
     baseURL: API_BASE_URL,
+    timeout: 15000,
     headers: {
         'Content-Type': 'application/json',
     },
 });
 
-// Request Interceptor: Attach Token & Transparent Offline Fallback Adapter
+// Request Interceptor: Attach Token, Idempotency-Key & Transparent Offline Fallback Adapter
 apiClient.interceptors.request.use(async (config) => {
     // Check if running on the client (browser) before accessing cookies
     if (typeof window !== 'undefined') {
@@ -1678,33 +2919,61 @@ apiClient.interceptors.request.use(async (config) => {
             config.headers['x-branch-id'] = branchId;
         }
 
-        // Offline Adapter: Intercept GET reads and POST/PUT/DELETE mutations when disconnected
-        // NEVER intercept auth routes (login, register, me, etc.)
         const rawUrl = config.url || '';
+        const methodLower = (config.method || 'get').toLowerCase();
         const isAuthRoute = rawUrl.startsWith('/auth') || rawUrl.includes('/auth/');
-        const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
         const skipOffline = Boolean(config.headers?.['x-skip-offline-adapter']) || isAuthRoute;
-        if (isOffline && !skipOffline) {
-            if (config.method?.toLowerCase() === 'get') {
+        const isStrictlyOffline = (typeof navigator !== 'undefined' && !navigator.onLine) || isForceOfflineEnabled();
+
+        // Attach X-Idempotency-Key to every write request so Lie-Fi timeouts can safely fall back without duplicates
+        if (methodLower !== 'get' && !isAuthRoute && config.headers && !config.headers['x-idempotency-key']) {
+            config.headers['x-idempotency-key'] = OfflineStorageService.generateIdempotencyKey();
+        }
+
+        // Fast timeouts to defeat mobile "Lie-Fi":
+        // - 4.5s for barcode scans & attendance writes (instant fallback to local outbox!)
+        // - 7s for interactive GET reads
+        // - 9s for other writes (except heavy AI/PDF endpoints)
+        const isFastAttendanceWrite =
+            methodLower === 'post' &&
+            (rawUrl.includes('/attendance/check-in') ||
+                rawUrl.includes('/sessions/') && rawUrl.includes('/attendance') ||
+                rawUrl === '/attendance');
+        if (!config.timeout) {
+            if (isFastAttendanceWrite) {
+                config.timeout = 4500;
+            } else if (methodLower === 'get' && !rawUrl.includes('offline-bundle') && !rawUrl.endsWith('/pdf')) {
+                config.timeout = 7000;
+            } else if (methodLower !== 'get' && !rawUrl.includes('/ai/') && !rawUrl.includes('/bulk')) {
+                config.timeout = 9000;
+            }
+        }
+
+        const rawPayloadStr = typeof config.data === 'string' ? config.data : JSON.stringify(config.data || {});
+        const hasLocalEntityId =
+            /\/(loc_[a-z]+_[a-z0-9_]+|temp-[a-z0-9_-]+)/i.test(rawUrl) ||
+            /"(sessionId|studentId|groupId|examId|notebookId)"\s*:\s*"loc_[a-z]+_[a-z0-9_]+"/i.test(rawPayloadStr);
+
+        if (!skipOffline) {
+            if (methodLower === 'get' && (isEffectivelyOffline() || hasLocalEntityId)) {
                 const offlinePayload = await resolveOfflineData(config.url || '', config.params);
                 if (offlinePayload !== null) {
                     config.adapter = async () => ({
                         data: offlinePayload,
                         status: 200,
                         statusText: 'OK',
-                        headers: {},
+                        headers: { 'x-offline-cache': 'true' },
                         config,
                     });
                 }
-            } else {
-                // Intercept offline writes/mutations transparently
+            } else if (methodLower !== 'get' && (isStrictlyOffline || isEffectivelyOffline() || hasLocalEntityId)) {
                 const mutationPayload = await resolveOfflineMutation(config);
                 if (mutationPayload !== null) {
                     config.adapter = async () => ({
                         data: mutationPayload,
                         status: 200,
                         statusText: 'OK',
-                        headers: {},
+                        headers: { 'x-offline-cache': 'true' },
                         config,
                     });
                 }
@@ -1718,163 +2987,213 @@ apiClient.interceptors.request.use(async (config) => {
 
 // Response Interceptor: Auto-Cache & Handle Global Errors
 apiClient.interceptors.response.use(
-    (response) => {
-        // Sliding Token renewal: If backend sent fresh token, update cookie and store state silently
-        if (typeof window !== 'undefined') {
-            const newToken = response.headers?.['x-new-token'] || (response.headers as any)?.get?.('x-new-token');
-            if (newToken && typeof newToken === 'string') {
-                try {
-                    Cookies.set('token', newToken, {
-                        expires: 1,
-                        path: '/',
-                        secure: process.env.NODE_ENV === 'production',
-                        sameSite: 'lax',
-                    });
-                    const currentUser = useAuthStore.getState().user;
-                    if (currentUser) {
-                        useAuthStore.setState({ token: newToken });
+    async (response) => {
+            if (typeof window !== 'undefined' && !response.headers?.['x-offline-cache']) {
+                // Network succeeded — clear Lie-Fi circuit breaker
+                degradedOfflineUntil = 0;
+            }
+
+            // Sliding Token renewal: If backend sent fresh token, update cookie and store state silently
+            if (typeof window !== 'undefined') {
+                const newToken = response.headers?.['x-new-token'] || (response.headers as any)?.get?.('x-new-token');
+                if (newToken && typeof newToken === 'string') {
+                    try {
+                        Cookies.set('token', newToken, {
+                            expires: 30,
+                            path: '/',
+                            secure: process.env.NODE_ENV === 'production',
+                            sameSite: 'lax',
+                        });
+                        const currentUser = useAuthStore.getState().user;
+                        if (currentUser) {
+                            useAuthStore.setState({ token: newToken });
+                        }
+                    } catch { }
+                }
+            }
+
+            // Silently update IndexedDB cache in background when online GET requests succeed
+            if (typeof window !== 'undefined' && response.config?.method?.toLowerCase() === 'get' && !response.headers?.['x-offline-cache']) {
+                const rawUrl = response.config.url || '';
+                const url = rawUrl.split('?')[0].replace(/^https?:\/\/[^\/]+/, '');
+                const resData = response.data;
+                const items = resData?.data?.data || (Array.isArray(resData?.data) ? resData.data : null);
+
+                if (items && Array.isArray(items)) {
+                    if (url === '/groups') OfflineStorageService.saveOfflineGroups(items);
+                    else if (url === '/students') OfflineStorageService.saveOfflineStudents(items);
+                    else if (url === '/sessions') OfflineStorageService.saveOfflineSessions(items);
+                    else if (url.startsWith('/attendance/session/')) {
+                        const sessionId = url.replace('/attendance/session/', '');
+                        const mergedAtt = await OfflineStorageService.syncSessionAttendanceFromServer(sessionId, items);
+                        if (resData?.data?.data && Array.isArray(resData.data.data)) {
+                            resData.data.data = mergedAtt;
+                        } else if (Array.isArray(resData?.data)) {
+                            resData.data = mergedAtt;
+                        }
                     }
-                } catch {}
-            }
-        }
-
-        // Silently update IndexedDB cache in background when online GET requests succeed
-        if (typeof window !== 'undefined' && response.config?.method?.toLowerCase() === 'get') {
-            const rawUrl = response.config.url || '';
-            const url = rawUrl.split('?')[0].replace(/^https?:\/\/[^\/]+/, '');
-            const resData = response.data;
-            const items = resData?.data?.data || (Array.isArray(resData?.data) ? resData.data : null);
-
-            if (items && Array.isArray(items)) {
-                if (url === '/groups') OfflineStorageService.saveOfflineGroups(items);
-                else if (url === '/students') OfflineStorageService.saveOfflineStudents(items);
-                else if (url === '/sessions') OfflineStorageService.saveOfflineSessions(items);
-                else if (url === '/exams') OfflineStorageService.saveOfflineExams(items);
-                else if (url === '/notebooks') OfflineStorageService.saveOfflineNotebooks(items);
-                else if (url === '/notebooks/reservations') OfflineStorageService.saveOfflineReservations(items);
-                else if (url === '/users') OfflineStorageService.saveOfflineUsers(items);
-                else if (url === '/centers' || url === '/centers/my') OfflineStorageService.saveOfflineCenters(items);
-                else if (url === '/centers/teachers') OfflineStorageService.saveOfflineCenterTeachers(items);
-                else if (url === '/centers/packages') OfflineStorageService.saveOfflineCenterPackages(items);
-                else if (url === '/centers/groups') OfflineStorageService.saveOfflineCenterGroups(items);
-                else if (url === '/centers/students') OfflineStorageService.saveOfflineCenterStudents(items);
-                else if (url === '/centers/enrollments') OfflineStorageService.saveOfflineCenterEnrollments(items);
-                else if (url === '/centers/supervisors') OfflineStorageService.saveOfflineCenterSupervisors(items);
-            } else if (resData?.data && typeof resData.data === 'object' && resData.data._id) {
-                if (url.startsWith('/students/')) OfflineStorageService.saveOfflineStudents([resData.data]);
-                else if (url.startsWith('/groups/')) OfflineStorageService.saveOfflineGroups([resData.data]);
-                else if (url.startsWith('/sessions/')) OfflineStorageService.saveOfflineSessions([resData.data]);
-                else if (url.startsWith('/exams/')) OfflineStorageService.saveOfflineExams([resData.data]);
-                else if (url.startsWith('/notebooks/')) OfflineStorageService.saveOneOfflineNotebook(resData.data);
-                else if (url.startsWith('/users/')) OfflineStorageService.saveOneOfflineUser(resData.data);
-                else if (url.startsWith('/centers/teachers/')) OfflineStorageService.saveOneOfflineCenterTeacher(resData.data);
-                else if (url.startsWith('/centers/packages/')) OfflineStorageService.saveOneOfflineCenterPackage(resData.data);
-                else if (url.startsWith('/centers/groups/')) OfflineStorageService.saveOneOfflineCenterGroup(resData.data);
-                else if (url.startsWith('/centers/students/')) OfflineStorageService.saveOneOfflineCenterStudent(resData.data);
-                else if (url.startsWith('/centers/enrollments/')) OfflineStorageService.saveOneOfflineCenterEnrollment(resData.data);
-                else if (url.startsWith('/centers/supervisors/')) OfflineStorageService.saveOneOfflineCenterSupervisor(resData.data);
-            }
-
-            // Auto-cache student reports, exam results, financials, dashboard, and unpaid students
-            if (url.startsWith('/reports/student/') && !url.endsWith('/pdf') && resData?.data) {
-                const studentId = url.replace('/reports/student/', '');
-                OfflineStorageService.saveOfflineStudentReport(studentId, resData.data);
-            } else if (url.startsWith('/exams/') && url.endsWith('/results') && resData?.data) {
-                const examId = url.replace('/exams/', '').replace('/results', '');
-                OfflineStorageService.saveOfflineExamResults(examId, resData.data);
-            } else if (url === '/reports/daily-summary' && resData?.data) {
-                const date = response.config.params?.date || new Date().toISOString().split('T')[0];
-                OfflineStorageService.saveDailySummary(date, resData.data);
-            } else if (url === '/payments/ledger/daily' && resData?.data) {
-                const date = response.config.params?.date || new Date().toISOString().split('T')[0];
-                OfflineStorageService.saveDailyLedger(date, resData.data);
-            } else if (url === '/payments/ledger/monthly' && resData?.data) {
-                const now = new Date();
-                const year = response.config.params?.year || now.getFullYear();
-                const month = response.config.params?.month || (now.getMonth() + 1);
-                OfflineStorageService.saveMonthlyLedger(year, month, resData.data);
-            } else if (url === '/payments/prices' && resData?.data) {
-                OfflineStorageService.savePriceSettings(resData.data);
-            } else if (url === '/reports/dashboard' && resData?.data) {
-                OfflineStorageService.saveOfflineDashboardStats(resData.data);
-            } else if (url.startsWith('/reports/unpaid-students') && resData?.data) {
-                OfflineStorageService.saveOfflineUnpaidStudents(resData.data);
-            } else if (url === '/centers/attendance/check-ins' && resData?.data?.checkIns) {
-                OfflineStorageService.saveOfflineCenterCheckIns(resData.data.checkIns);
-            } else if (url.startsWith('/centers/attendance/group/') && items) {
-                OfflineStorageService.saveOfflineCenterAttendance(items);
-            } else if (url === '/centers/financials/daily-tally' && resData?.data) {
-                const date = response.config.params?.date || new Date().toISOString().split('T')[0];
-                OfflineStorageService.saveOfflineCenterDailyTally(date, resData.data);
-            } else if (url === '/centers/financials/monthly-tally' && resData?.data) {
-                const now = new Date();
-                const year = response.config.params?.year || now.getFullYear();
-                const month = response.config.params?.month || (now.getMonth() + 1);
-                OfflineStorageService.saveOfflineCenterMonthlyTally(year, month, resData.data);
-            } else if (url === '/centers/financials/summary' && resData?.data) {
-                OfflineStorageService.saveOfflineCenterFinancialSummary(resData.data);
-            }
-        }
-        return response.data;
-    },
-    async (error) => {
-        // Prevent showing toast from server side requests if applicable
-        if (typeof window !== 'undefined') {
-            const url: string = error.config?.url || '';
-            const isAuthRoute = url.startsWith('/auth') || url.includes('/auth/');
-            const isLoginRequest = url.includes('/auth/login');
-            const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-            const isNetworkError = isOffline || error.code === 'ERR_NETWORK' || error.message?.includes('Network');
-
-            // If a network error occurred on a GET, attempt offline fallback before failing (never for auth)
-            if (!isAuthRoute && isNetworkError && error.config?.method?.toLowerCase() === 'get') {
-                const fallback = await resolveOfflineData(url, error.config?.params);
-                if (fallback !== null) {
-                    return fallback;
+                    else if (url === '/exams') OfflineStorageService.saveOfflineExams(items);
+                    else if (url === '/notebooks') OfflineStorageService.saveOfflineNotebooks(items);
+                    else if (url === '/notebooks/reservations') OfflineStorageService.saveOfflineReservations(items);
+                    else if (url === '/users') OfflineStorageService.saveOfflineUsers(items);
+                    else if (url === '/centers' || url === '/centers/my') OfflineStorageService.saveOfflineCenters(items);
+                    else if (url === '/centers/teachers') OfflineStorageService.saveOfflineCenterTeachers(items);
+                    else if (url === '/centers/packages') OfflineStorageService.saveOfflineCenterPackages(items);
+                    else if (url === '/centers/groups') OfflineStorageService.saveOfflineCenterGroups(items);
+                    else if (url === '/centers/students') OfflineStorageService.saveOfflineCenterStudents(items);
+                    else if (url === '/centers/enrollments') OfflineStorageService.saveOfflineCenterEnrollments(items);
+                    else if (url === '/centers/supervisors') OfflineStorageService.saveOfflineCenterSupervisors(items);
+                } else if (resData?.data && typeof resData.data === 'object' && resData.data._id) {
+                    if (url.startsWith('/students/')) OfflineStorageService.saveOfflineStudents([resData.data]);
+                    else if (url.startsWith('/groups/')) OfflineStorageService.saveOfflineGroups([resData.data]);
+                    else if (url.startsWith('/sessions/')) OfflineStorageService.saveOfflineSessions([resData.data]);
+                    else if (url.startsWith('/exams/')) OfflineStorageService.saveOfflineExams([resData.data]);
+                    else if (url.startsWith('/notebooks/')) OfflineStorageService.saveOneOfflineNotebook(resData.data);
+                    else if (url.startsWith('/users/')) OfflineStorageService.saveOneOfflineUser(resData.data);
+                    else if (url.startsWith('/centers/teachers/')) OfflineStorageService.saveOneOfflineCenterTeacher(resData.data);
+                    else if (url.startsWith('/centers/packages/')) OfflineStorageService.saveOneOfflineCenterPackage(resData.data);
+                    else if (url.startsWith('/centers/groups/')) OfflineStorageService.saveOneOfflineCenterGroup(resData.data);
+                    else if (url.startsWith('/centers/students/')) OfflineStorageService.saveOneOfflineCenterStudent(resData.data);
+                    else if (url.startsWith('/centers/enrollments/')) OfflineStorageService.saveOneOfflineCenterEnrollment(resData.data);
+                    else if (url.startsWith('/centers/supervisors/')) OfflineStorageService.saveOneOfflineCenterSupervisor(resData.data);
                 }
-            } else if (!isAuthRoute && isNetworkError && error.config?.method && error.config.method.toLowerCase() !== 'get') {
-                // If a network error occurred on a write mutation, queue locally and return success (never for auth)
-                const mutationFallback = await resolveOfflineMutation(error.config);
-                if (mutationFallback !== null) {
-                    return mutationFallback;
+
+                // Auto-cache student reports, exam results, financials, dashboard, and unpaid students
+                if (url.startsWith('/reports/student/') && !url.endsWith('/pdf') && resData?.data) {
+                    const studentId = url.replace('/reports/student/', '');
+                    OfflineStorageService.saveOfflineStudentReport(studentId, resData.data);
+                } else if (url.startsWith('/exams/') && url.endsWith('/results') && resData?.data) {
+                    const examId = url.replace('/exams/', '').replace('/results', '');
+                    OfflineStorageService.saveOfflineExamResults(examId, resData.data);
+                } else if (url === '/reports/daily-summary' && resData?.data) {
+                    const date = response.config.params?.date || new Date().toISOString().split('T')[0];
+                    OfflineStorageService.saveDailySummary(date, resData.data);
+                } else if (url === '/payments/ledger/daily' && resData?.data) {
+                    let date = response.config.params?.date;
+                    if (!date && rawUrl.includes('date=')) {
+                        try {
+                            date = new URLSearchParams(rawUrl.split('?')[1]).get('date') || undefined;
+                        } catch { }
+                    }
+                    date = date || new Date().toISOString().split('T')[0];
+                    resData.data = await OfflineStorageService.saveDailyLedger(date, resData.data);
+                } else if (url === '/payments/ledger/monthly' && resData?.data) {
+                    const now = new Date();
+                    const year = response.config.params?.year || now.getFullYear();
+                    const month = response.config.params?.month || (now.getMonth() + 1);
+                    OfflineStorageService.saveMonthlyLedger(year, month, resData.data);
+                } else if (url === '/payments/prices' && resData?.data) {
+                    OfflineStorageService.savePriceSettings(resData.data);
+                } else if (url === '/reports/dashboard' && resData?.data) {
+                    OfflineStorageService.saveOfflineDashboardStats(resData.data);
+                } else if (url.startsWith('/reports/unpaid-students') && resData?.data) {
+                    OfflineStorageService.saveOfflineUnpaidStudents(resData.data);
+                } else if (url === '/centers/attendance/check-ins' && resData?.data?.checkIns) {
+                    OfflineStorageService.saveOfflineCenterCheckIns(resData.data.checkIns);
+                } else if (url.startsWith('/centers/attendance/group/') && items) {
+                    OfflineStorageService.saveOfflineCenterAttendance(items);
+                } else if (url === '/centers/financials/daily-tally' && resData?.data) {
+                    const date = response.config.params?.date || new Date().toISOString().split('T')[0];
+                    OfflineStorageService.saveOfflineCenterDailyTally(date, resData.data);
+                } else if (url === '/centers/financials/monthly-tally' && resData?.data) {
+                    const now = new Date();
+                    const year = response.config.params?.year || now.getFullYear();
+                    const month = response.config.params?.month || (now.getMonth() + 1);
+                    OfflineStorageService.saveOfflineCenterMonthlyTally(year, month, resData.data);
+                } else if (url === '/centers/financials/summary' && resData?.data) {
+                    OfflineStorageService.saveOfflineCenterFinancialSummary(resData.data);
+                } else if (url === '/centers/students-affairs' && resData?.data) {
+                    OfflineStorageService.saveOfflineCenterAffairs(resData.data);
+                } else if (url === '/centers/financials/treasuries' && resData?.data) {
+                    OfflineStorageService.saveOfflineCenterTreasuries(resData.data);
+                } else if (url === '/centers/cards' && Array.isArray(resData?.data?.cards || resData?.data)) {
+                    OfflineStorageService.saveOfflineCenterCards(resData?.data?.cards || resData?.data);
                 }
             }
+            return response.data;
+        },
+            async (error) => {
+                // Immediately pass through canceled requests (React Query abort/cancelQueries) without triggering offline mode
+                if (
+                    axios.isCancel(error) ||
+                    error?.code === 'ERR_CANCELED' ||
+                    error?.name === 'CanceledError' ||
+                    error?.name === 'AbortError'
+                ) {
+                    return Promise.reject(error);
+                }
 
-            // When offline, do NOT redirect to login or trigger global error toasts
-            if (isOffline) {
+                // Prevent showing toast from server side requests if applicable
+                if (typeof window !== 'undefined') {
+                    const url: string = error.config?.url || '';
+                    const isAuthRoute = url.startsWith('/auth') || url.includes('/auth/');
+                    const isLoginRequest = url.includes('/auth/login');
+                    const skipOffline = Boolean(error.config?.headers?.['x-skip-offline-adapter']) || isAuthRoute;
+                    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+                    const isHardNetworkDisconnect =
+                        isOffline ||
+                        error.code === 'ERR_NETWORK' ||
+                        (!error.response && error.message?.includes('Network Error'));
+                    const isNetworkOrTimeoutError =
+                        isHardNetworkDisconnect ||
+                        error.code === 'ECONNABORTED' ||
+                        error.message?.toLowerCase().includes('timeout');
+
+                    if (isNetworkOrTimeoutError && !skipOffline) {
+                        // Activate 20s Fast-Offline Circuit Breaker on hard disconnect OR Lie-Fi timeout
+                        degradedOfflineUntil = Date.now() + 20000;
+                    }
+
+                    // If a network or timeout error occurred on a GET, attempt offline fallback before failing (never for auth/sync)
+                    if (!skipOffline && isNetworkOrTimeoutError && error.config?.method?.toLowerCase() === 'get') {
+                        const fallback = await resolveOfflineData(url, error.config?.params);
+                        if (fallback !== null) {
+                            return fallback;
+                        }
+                    } else if (!skipOffline && isNetworkOrTimeoutError && error.config?.method && error.config.method.toLowerCase() !== 'get') {
+                        // Safe Lie-Fi write fallback: every write carries a unique X-Idempotency-Key validated by the backend,
+                        // so queueing on ECONNABORTED timeout can NEVER double-charge or duplicate records.
+                        const mutationFallback = await resolveOfflineMutation(error.config);
+                        if (mutationFallback !== null) {
+                            return mutationFallback;
+                        }
+                    }
+
+                    // When offline or experiencing network/timeout failure, do NOT redirect to login or trigger global error toasts
+                    if (isOffline || isNetworkOrTimeoutError) {
+                        return Promise.reject(error);
+                    }
+
+                    if (error.response?.status === 401) {
+                        // If it is not the login request itself (which handles its own error UI)
+                        if (!isLoginRequest) {
+                            useAuthStore.getState().logout();
+
+                            if (window.location.pathname !== '/login') {
+                                window.location.href = '/login';
+                            }
+                        }
+                    } else if (error.response?.status === 403) {
+                        // Silently suppress 403s from background queries that don't belong to the current user's role
+                        const currentUser = useAuthStore.getState().user;
+                        const isSuperAdminRoute = url.startsWith('/admin') || url === '/subscriptions';
+                        const isTeacherRoute = url.startsWith('/sessions') || url.startsWith('/groups') || url.startsWith('/reports') || url.startsWith('/students') || url.startsWith('/daily-summary') || url.startsWith('/unpaid-students') || url.startsWith('/ledger');
+                        const isCenterRoute = url.startsWith('/centers');
+
+                        const isRoleMismatch =
+                            (currentUser?.role !== 'superAdmin' && isSuperAdminRoute) ||
+                            ((currentUser?.role === 'centerOwner' || currentUser?.role === 'centerSupervisor') && isTeacherRoute) ||
+                            ((currentUser?.role === 'teacher' || currentUser?.role === 'assistant') && isCenterRoute);
+
+                        if (!isRoleMismatch && !error.config?.headers?.['x-skip-error-toast']) {
+                            const errorMsg = error.response?.data?.message || 'ليس لديك الصلاحيات الكافية للوصول إلى هذا المسار';
+                            toast.error(errorMsg);
+                        }
+                    } else if (!isLoginRequest && !error.config?.headers?.['x-skip-error-toast']) {
+                        const errorMsg = error.response?.data?.message || 'تعذر الاتصال بالخادم، حاول مرة أخرى لاحقاً';
+                        toast.error(errorMsg);
+                    }
+                }
                 return Promise.reject(error);
             }
-
-            if (error.response?.status === 401) {
-                // If it is not the login request itself (which handles its own error UI)
-                if (!isLoginRequest) {
-                    useAuthStore.getState().logout();
-                    
-                    if (window.location.pathname !== '/login') {
-                        window.location.href = '/login';
-                    }
-                }
-            } else if (error.response?.status === 403) {
-                // Silently suppress 403s from background queries that don't belong to the current user's role
-                const currentUser = useAuthStore.getState().user;
-                const isSuperAdminRoute = url.startsWith('/admin') || url === '/subscriptions';
-                const isTeacherRoute = url.startsWith('/sessions') || url.startsWith('/groups') || url.startsWith('/reports') || url.startsWith('/students') || url.startsWith('/daily-summary') || url.startsWith('/unpaid-students') || url.startsWith('/ledger');
-                const isCenterRoute = url.startsWith('/centers');
-
-                const isRoleMismatch =
-                    (currentUser?.role !== 'superAdmin' && isSuperAdminRoute) ||
-                    ((currentUser?.role === 'centerOwner' || currentUser?.role === 'centerSupervisor') && isTeacherRoute) ||
-                    ((currentUser?.role === 'teacher' || currentUser?.role === 'assistant') && isCenterRoute);
-
-                if (!isRoleMismatch && !error.config?.headers?.['x-skip-error-toast']) {
-                    const errorMsg = error.response?.data?.message || 'ليس لديك الصلاحيات الكافية للوصول إلى هذا المسار';
-                    toast.error(errorMsg);
-                }
-            } else if (!isLoginRequest && !error.config?.headers?.['x-skip-error-toast']) {
-                const errorMsg = error.response?.data?.message || 'تعذر الاتصال بالخادم، حاول مرة أخرى لاحقاً';
-                toast.error(errorMsg);
-            }
-        }
-        return Promise.reject(error);
-    }
 );

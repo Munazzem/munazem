@@ -1135,13 +1135,124 @@ export class StudentService {
         }
     }
 
-    static async deleteStudent(studentId: string, teacherId: string) {
+    static async deleteStudent(studentId: string, teacherId: string, deletedBy?: string) {
+        const deletedStudent = await StudentModel.findOneAndUpdate(
+            { _id: studentId, teacherId, deletedAt: null },
+            {
+                $set: {
+                    deletedAt: new Date(),
+                    deletedBy: new mongoose.Types.ObjectId(deletedBy || teacherId),
+                    isActive: false,
+                },
+            },
+            { new: true }
+        ).lean();
+
+        if (!deletedStudent) throw NotFoundException({ message: 'الطالب غير موجود' });
+
+        trackEvent('student_deleted', {
+            tenantId: teacherId,
+            userId:   deletedBy || teacherId,
+            targetId: studentId,
+            meta:     {
+                studentName: deletedStudent.studentName,
+                studentCode: deletedStudent.studentCode,
+                softDelete:  true,
+            },
+        });
+
+        // Invalidate teacher cache
+        await cache.invalidate(CacheKeys.teacherAll(teacherId));
+
+        return deletedStudent;
+    }
+
+    static async getDeletedStudents(teacherId: string, queryFilters: any = {}) {
+        const page  = Math.max(1, Number(queryFilters.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(queryFilters.limit) || 20));
+        const skip  = (page - 1) * limit;
+
+        const filter: Record<string, any> = {
+            teacherId,
+            deletedAt: { $ne: null },
+        };
+
+        if (queryFilters.search && typeof queryFilters.search === 'string' && queryFilters.search.trim()) {
+            const searchTerm  = queryFilters.search.trim();
+            const escaped     = searchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const prefixRegex = new RegExp(`^${escaped}`, 'i');
+            const anywhereRegex = new RegExp(escaped, 'i');
+            filter.$or = [
+                { studentCode:  prefixRegex },
+                { studentPhone: prefixRegex },
+                { parentPhone:  prefixRegex },
+                { studentName:  anywhereRegex },
+            ];
+        }
+
+        const [students, total] = await Promise.all([
+            StudentModel.find(filter)
+                .populate('groupId', 'name gradeLevel')
+                .sort({ deletedAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            StudentModel.countDocuments(filter),
+        ]);
+
+        return {
+            data: students,
+            pagination: {
+                total,
+                page,
+                limit,
+                totalPages: Math.ceil(total / limit) || 1,
+            },
+        };
+    }
+
+    static async restoreStudent(studentId: string, teacherId: string, restoredBy?: string) {
+        const restoredStudent = await StudentModel.findOneAndUpdate(
+            { _id: studentId, teacherId, deletedAt: { $ne: null } },
+            {
+                $set: {
+                    deletedAt: null,
+                    deletedBy: null,
+                    isActive: true,
+                },
+            },
+            { new: true }
+        ).populate('groupId', 'name gradeLevel').lean();
+
+        if (!restoredStudent) {
+            throw NotFoundException({ message: 'الطالب غير موجود في سلة المحذوفات' });
+        }
+
+        trackEvent('student_restored', {
+            tenantId: teacherId,
+            userId:   restoredBy || teacherId,
+            targetId: studentId,
+            meta:     {
+                studentName: restoredStudent.studentName,
+                studentCode: restoredStudent.studentCode,
+            },
+        });
+
+        await cache.invalidate(CacheKeys.teacherAll(teacherId));
+
+        return restoredStudent;
+    }
+
+    static async permanentDeleteStudent(studentId: string, teacherId: string, deletedBy?: string) {
         const deletedStudent = await withTransaction(async (session) => {
-            const student = await StudentModel.findOneAndDelete({ _id: studentId, teacherId }, { session }).lean();
-            if (!student) throw NotFoundException({ message: 'الطالب غير موجود' });
+            const student = await StudentModel.findOneAndDelete(
+                { _id: studentId, teacherId, deletedAt: { $ne: null } },
+                { session }
+            ).lean();
+            if (!student) throw NotFoundException({ message: 'الطالب غير موجود في سلة المحذوفات' });
 
             await Promise.all([
-                AttendanceModel.deleteMany({ studentId, teacherId }, { session }),
+                AttendanceModel.deleteMany({ studentId }, { session }),
                 CycleEnrollmentModel.deleteMany({ studentId, teacherId }, { session }),
                 ExamResultModel.deleteMany({ studentId, teacherId }, { session }),
                 NotebookReservationModel.deleteMany({ studentId, teacherId }, { session }),
@@ -1156,14 +1267,16 @@ export class StudentService {
             return student;
         });
 
-        trackEvent('student_deleted', {
+        trackEvent('student_permanently_deleted', {
             tenantId: teacherId,
-            userId:   teacherId,
+            userId:   deletedBy || teacherId,
             targetId: studentId,
-            meta:     { studentName: deletedStudent.studentName, studentCode: deletedStudent.studentCode },
+            meta:     {
+                studentName: deletedStudent.studentName,
+                studentCode: deletedStudent.studentCode,
+            },
         });
 
-        // Invalidate teacher cache
         await cache.invalidate(CacheKeys.teacherAll(teacherId));
 
         return deletedStudent;

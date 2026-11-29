@@ -227,18 +227,25 @@ export interface ICenterEnrollmentDocument extends ICenterEnrollment, Document {
 // ── Supervisor Permissions ──────────────────────────────────────────
 export interface ISupervisorPermissions {
     // Financial
-    canViewFinancials:     boolean;
-    canRecordPayments:     boolean;
-    canManageExpenses:     boolean;
-    canViewReports:        boolean;
+    canViewFinancials:           boolean;
+    canViewOwnTreasury?:         boolean;
+    canViewAllFinancials?:       boolean;
+    canRecordPayments:           boolean;
+    canManageExpenses:           boolean;
+    canEditDeleteTransactions?:  boolean;
+    canApplyDiscounts?:          boolean;
+    canViewReports:              boolean;
     // Attendance
-    canTakeAttendance:     boolean;
-    canEditAttendance:     boolean;
-    canViewAttendance:     boolean;
-    // Management
-    canManageStudents:     boolean;
-    canManageTeachers:     boolean;
-    canManagePackages:     boolean;
-    canCreateExams:        boolean;
-    canSendNotifications:  boolean;
+    canTakeAttendance:           boolean;
+    canEditAttendance:           boolean;
+    canViewAttendance:           boolean;
+    canCloseSession?:            boolean;
+    // Management & Affairs
+    canManageStudents:           boolean;
+    canManageAffairs?:           boolean;
+    canWaiveDebt?:               boolean;
+    canManageTeachers:           boolean;
+    canManagePackages:           boolean;
+    canCreateExams:              boolean;
+    canSendNotifications:        boolean;
 }

@@ -37,13 +37,20 @@ export interface User {
     supervisorType?: 'FINANCIAL' | 'ATTENDANCE' | 'CUSTOM' | null;
     supervisorPermissions?: {
         canViewFinancials?: boolean;
+        canViewOwnTreasury?: boolean;
+        canViewAllFinancials?: boolean;
         canRecordPayments?: boolean;
         canManageExpenses?: boolean;
+        canEditDeleteTransactions?: boolean;
+        canApplyDiscounts?: boolean;
         canViewReports?: boolean;
         canTakeAttendance?: boolean;
         canEditAttendance?: boolean;
         canViewAttendance?: boolean;
+        canCloseSession?: boolean;
         canManageStudents?: boolean;
+        canManageAffairs?: boolean;
+        canWaiveDebt?: boolean;
         canManageTeachers?: boolean;
         canManagePackages?: boolean;
         canCreateExams?: boolean;

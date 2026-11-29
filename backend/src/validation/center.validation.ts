@@ -152,6 +152,28 @@ export const updateCenterGroupSchema = z.object({
 });
 
 // ── Center Supervisor Validation ──────────────────────────────────────────────
+const supervisorPermissionsSchema = z.object({
+    canViewFinancials: z.boolean().optional(),
+    canViewOwnTreasury: z.boolean().optional(),
+    canViewAllFinancials: z.boolean().optional(),
+    canRecordPayments: z.boolean().optional(),
+    canManageExpenses: z.boolean().optional(),
+    canEditDeleteTransactions: z.boolean().optional(),
+    canApplyDiscounts: z.boolean().optional(),
+    canViewReports: z.boolean().optional(),
+    canTakeAttendance: z.boolean().optional(),
+    canEditAttendance: z.boolean().optional(),
+    canViewAttendance: z.boolean().optional(),
+    canCloseSession: z.boolean().optional(),
+    canManageStudents: z.boolean().optional(),
+    canManageAffairs: z.boolean().optional(),
+    canWaiveDebt: z.boolean().optional(),
+    canManageTeachers: z.boolean().optional(),
+    canManagePackages: z.boolean().optional(),
+    canCreateExams: z.boolean().optional(),
+    canSendNotifications: z.boolean().optional(),
+}).optional();
+
 export const createCenterSupervisorSchema = z.object({
     body: z.object({
         name: z.string().min(3, 'الاسم يجب أن يكون 3 أحرف على الأقل'),
@@ -159,20 +181,7 @@ export const createCenterSupervisorSchema = z.object({
         password: z.string().min(6, 'كلمة المرور يجب أن تكون 6 أحرف على الأقل'),
         supervisorType: z.nativeEnum(CenterSupervisorType, { message: 'نوع المشرف غير صحيح' }),
         branchId: z.string().optional().nullable(),
-        supervisorPermissions: z.object({
-            canViewFinancials: z.boolean().optional(),
-            canRecordPayments: z.boolean().optional(),
-            canManageExpenses: z.boolean().optional(),
-            canViewReports: z.boolean().optional(),
-            canTakeAttendance: z.boolean().optional(),
-            canEditAttendance: z.boolean().optional(),
-            canViewAttendance: z.boolean().optional(),
-            canManageStudents: z.boolean().optional(),
-            canManageTeachers: z.boolean().optional(),
-            canManagePackages: z.boolean().optional(),
-            canCreateExams: z.boolean().optional(),
-            canSendNotifications: z.boolean().optional(),
-        }).optional(),
+        supervisorPermissions: supervisorPermissionsSchema,
     }),
 });
 
@@ -185,21 +194,9 @@ export const updateCenterSupervisorSchema = z.object({
         phone: z.string().min(10).optional(),
         password: z.string().min(6).optional(),
         supervisorType: z.nativeEnum(CenterSupervisorType).optional(),
+        branchId: z.string().optional().nullable(),
         isActive: z.boolean().optional(),
-        supervisorPermissions: z.object({
-            canViewFinancials: z.boolean().optional(),
-            canRecordPayments: z.boolean().optional(),
-            canManageExpenses: z.boolean().optional(),
-            canViewReports: z.boolean().optional(),
-            canTakeAttendance: z.boolean().optional(),
-            canEditAttendance: z.boolean().optional(),
-            canViewAttendance: z.boolean().optional(),
-            canManageStudents: z.boolean().optional(),
-            canManageTeachers: z.boolean().optional(),
-            canManagePackages: z.boolean().optional(),
-            canCreateExams: z.boolean().optional(),
-            canSendNotifications: z.boolean().optional(),
-        }).optional(),
+        supervisorPermissions: supervisorPermissionsSchema,
     }),
 });
 
@@ -274,6 +271,7 @@ export const centerCheckInSchema = z.object({
         studentIdOrCode: z.string().min(1, 'كود أو باركود أو هاتف الطالب مطلوب'),
         date: z.string().optional(),
         groupIds: z.array(z.string()).optional(),
+        autoAttendScheduledToday: z.boolean().optional(),
         source: z.enum(['QR_SCAN', 'BARCODE', 'MANUAL']).default('QR_SCAN'),
         notes: z.string().optional(),
     }),

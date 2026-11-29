@@ -11,10 +11,20 @@ export interface AdminStats {
     totalTeachers:         number;
     activeTeachers:        number;
     inactiveTeachers:      number;
+    totalCenters?:         number;
+    activeCenters?:        number;
+    inactiveCenters?:      number;
+    totalTenants?:         number;
+    activeTenants?:        number;
+    inactiveTenants?:      number;
+    totalTeacherStudents?: number;
+    totalCenterStudents?:  number;
     totalStudents:         number;
     activeSubscriptions:   number;
     expiredSubscriptions:  number;
     newTeachersThisMonth:  number;
+    newCentersThisMonth?:  number;
+    newTenantsThisMonth?:  number;
     monthlyRevenue:        number;
     mrr:                   number;
     churnRate:             number;
@@ -23,6 +33,7 @@ export interface AdminStats {
         _id: string;
         name: string;
         phone: string;
+        role?: string;
         studentCount: number;
     }>;
     expiringSoon: Array<{

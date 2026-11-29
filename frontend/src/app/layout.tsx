@@ -31,9 +31,9 @@ export const metadata: Metadata = {
     title: "منظِّم",
   },
   icons: {
-    icon: '/favicon.png',
-    apple: '/icons/icon-192x192.png',
-    shortcut: '/favicon.png',
+    icon: '/favicon.png?v=2',
+    apple: '/apple-touch-icon.png?v=2',
+    shortcut: '/favicon.png?v=2',
   },
   other: {
     'mobile-web-app-capable': 'yes',

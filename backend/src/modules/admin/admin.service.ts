@@ -10,6 +10,9 @@ import { PromoCodeModel } from '../../database/models/promo-code.model.js';
 import { AnnouncementModel } from '../../database/models/announcement.model.js';
 import { MessageLogModel } from '../../database/models/message-log.model.js';
 import { CenterModel } from '../../database/models/center.model.js';
+import { CenterStudentModel } from '../../database/models/center-student.model.js';
+import { CenterGroupModel } from '../../database/models/center-group.model.js';
+import { CenterSessionModel } from '../../database/models/center-session.model.js';
 import { UserRole, SubscriptionStatus, SubscriptionPlan, PLAN_PRICES } from '../../common/enums/enum.service.js';
 import { NotFoundException, BadRequestException } from '../../common/utils/response/error.responce.js';
 
@@ -23,20 +26,34 @@ export class AdminService {
         const [
             totalTeachers,
             activeTeachers,
-            totalStudents,
+            totalCenters,
+            activeCenters,
+            totalTeacherStudents,
+            totalCenterStudents,
             activeSubscriptions,
             expiredSubscriptions,
             newTeachersThisMonth,
+            newCentersThisMonth,
             recentErrors,
         ] = await Promise.all([
             UserModel.countDocuments({ role: UserRole.teacher }),
             UserModel.countDocuments({ role: UserRole.teacher, isActive: true }),
+            UserModel.countDocuments({ role: UserRole.centerOwner }),
+            UserModel.countDocuments({ role: UserRole.centerOwner, isActive: true }),
             StudentModel.countDocuments({}),
+            CenterStudentModel.countDocuments({}),
             SubscriptionModel.countDocuments({ status: SubscriptionStatus.ACTIVE }),
             SubscriptionModel.countDocuments({ status: SubscriptionStatus.EXPIRED }),
             UserModel.countDocuments({ role: UserRole.teacher, createdAt: { $gte: monthStart } }),
+            UserModel.countDocuments({ role: UserRole.centerOwner, createdAt: { $gte: monthStart } }),
             ErrorLogModel.countDocuments({ level: { $in: ['error', 'critical'] }, createdAt: { $gte: monthStart } }),
         ]);
+
+        const totalTenants = totalTeachers + totalCenters;
+        const activeTenants = activeTeachers + activeCenters;
+        const inactiveTenants = totalTenants - activeTenants;
+        const newTenantsThisMonth = newTeachersThisMonth + newCentersThisMonth;
+        const totalStudents = totalTeacherStudents + totalCenterStudents;
 
         // MRR (Monthly Recurring Revenue) Calculation
         // Sum of (amount / durationMonths) for all currently ACTIVE subscriptions
@@ -78,15 +95,32 @@ export class AdminService {
         const totalEligible = recentlyExpired.length;
         const churnRate = totalEligible > 0 ? Math.round((churnedTeachers / totalEligible) * 100) : 0;
 
-        // Top 5 Teachers by Student Count
-        const topTeachersAgg = await StudentModel.aggregate([
-            { $group: { _id: '$teacherId', studentCount: { $sum: 1 } } },
-            { $sort: { studentCount: -1 } },
-            { $limit: 5 },
-            { $lookup: { from: 'users', localField: '_id', foreignField: '_id', as: 'teacher' } },
-            { $unwind: '$teacher' },
-            { $project: { _id: 1, studentCount: 1, name: '$teacher.name', phone: '$teacher.phone' } }
+        // Top 5 Tenants (Teachers & Centers) by Student Count
+        const [topTeachersAgg, topCentersAgg] = await Promise.all([
+            StudentModel.aggregate([
+                { $group: { _id: '$teacherId', studentCount: { $sum: 1 } } },
+                { $sort: { studentCount: -1 } },
+                { $limit: 5 },
+                { $lookup: { from: 'users', localField: '_id', foreignField: '_id', as: 'teacher' } },
+                { $unwind: '$teacher' },
+                { $project: { _id: 1, studentCount: 1, name: '$teacher.name', phone: '$teacher.phone', role: '$teacher.role' } }
+            ]),
+            CenterStudentModel.aggregate([
+                { $group: { _id: '$centerId', studentCount: { $sum: 1 } } },
+                { $lookup: { from: 'centers', localField: '_id', foreignField: '_id', as: 'center' } },
+                { $unwind: '$center' },
+                { $group: { _id: '$center.ownerId', studentCount: { $sum: '$studentCount' }, centerName: { $first: '$center.name' } } },
+                { $sort: { studentCount: -1 } },
+                { $limit: 5 },
+                { $lookup: { from: 'users', localField: '_id', foreignField: '_id', as: 'owner' } },
+                { $unwind: '$owner' },
+                { $project: { _id: 1, studentCount: 1, name: { $ifNull: ['$centerName', '$owner.name'] }, phone: '$owner.phone', role: '$owner.role' } }
+            ]),
         ]);
+
+        const topTenants = [...topTeachersAgg, ...topCentersAgg]
+            .sort((a, b) => b.studentCount - a.studentCount)
+            .slice(0, 5);
 
         // Expiring Soon Subscriptions (Next 15 days)
         const fifteenDaysFromNow = new Date();
@@ -94,21 +128,31 @@ export class AdminService {
         const expiringSoon = await SubscriptionModel.find({
             status: SubscriptionStatus.ACTIVE,
             endDate: { $gte: now, $lte: fifteenDaysFromNow }
-        }).populate('teacherId', 'name phone').sort({ endDate: 1 }).lean();
+        }).populate('teacherId', 'name phone role').sort({ endDate: 1 }).lean();
 
         return {
             totalTeachers,
             activeTeachers,
             inactiveTeachers:     totalTeachers - activeTeachers,
+            totalCenters,
+            activeCenters,
+            inactiveCenters:      totalCenters - activeCenters,
+            totalTenants,
+            activeTenants,
+            inactiveTenants,
+            totalTeacherStudents,
+            totalCenterStudents,
             totalStudents,
             activeSubscriptions,
             expiredSubscriptions,
             newTeachersThisMonth,
+            newCentersThisMonth,
+            newTenantsThisMonth,
             monthlyRevenue,
             mrr,
             churnRate,
             recentErrorsThisMonth: recentErrors,
-            topTeachers: topTeachersAgg,
+            topTeachers: topTenants,
             expiringSoon: expiringSoon.map(sub => ({
                 _id: sub._id,
                 planTier: sub.planTier,
@@ -118,13 +162,13 @@ export class AdminService {
         };
     }
 
-    // ── Monthly growth: new teachers per month (last 6 months) ───────
+    // ── Monthly growth: new teachers & centers per month (last 6 months) ───────
     static async getGrowthData() {
         const sixMonthsAgo = new Date();
         sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
 
         const data = await UserModel.aggregate([
-            { $match: { role: UserRole.teacher, createdAt: { $gte: sixMonthsAgo } } },
+            { $match: { role: { $in: [UserRole.teacher, UserRole.centerOwner] }, createdAt: { $gte: sixMonthsAgo } } },
             {
                 $group: {
                     _id: { year: { $year: '$createdAt' }, month: { $month: '$createdAt' } },
@@ -175,13 +219,20 @@ export class AdminService {
         const centerOwnerIds = tenants.filter(t => t.role === UserRole.centerOwner).map(t => t._id);
         const teacherIds = tenants.filter(t => t.role === UserRole.teacher).map(t => t._id);
 
-        // Fetch centers for center owners
-        const centers = centerOwnerIds.length > 0 ? await CenterModel.find({
+        // Fetch all centers (main + branches) for center owners
+        const allOwnerCenters = centerOwnerIds.length > 0 ? await CenterModel.find({
             ownerId: { $in: centerOwnerIds },
-            parentCenterId: null,
         }).lean() : [];
-        const centerMap = new Map(centers.map(c => [c.ownerId.toString(), c]));
-        const centerIds = centers.map(c => c._id);
+        const mainCenterMap = new Map<string, any>();
+        const centerIdToOwnerMap = new Map<string, string>();
+        for (const c of allOwnerCenters) {
+            const ownerKey = c.ownerId.toString();
+            centerIdToOwnerMap.set(c._id.toString(), ownerKey);
+            if (!c.parentCenterId || !mainCenterMap.has(ownerKey)) {
+                mainCenterMap.set(ownerKey, c);
+            }
+        }
+        const centerIds = allOwnerCenters.map(c => c._id);
 
         // Batch-fetch student counts + subscriptions
         const [teacherStudentCounts, centerStudentCounts, subscriptions] = await Promise.all([
@@ -189,7 +240,7 @@ export class AdminService {
                 { $match: { teacherId: { $in: teacherIds } } },
                 { $group: { _id: '$teacherId', count: { $sum: 1 } } },
             ]) : [],
-            centerIds.length > 0 ? StudentModel.aggregate([
+            centerIds.length > 0 ? CenterStudentModel.aggregate([
                 { $match: { centerId: { $in: centerIds } } },
                 { $group: { _id: '$centerId', count: { $sum: 1 } } },
             ]) : [],
@@ -199,7 +250,13 @@ export class AdminService {
         ]);
 
         const studentMap = new Map(teacherStudentCounts.map(s => [s._id.toString(), s.count]));
-        const centerStudentMap = new Map(centerStudentCounts.map(s => [s._id.toString(), s.count]));
+        const ownerCenterStudentMap = new Map<string, number>();
+        for (const row of centerStudentCounts) {
+            const ownerKey = centerIdToOwnerMap.get(row._id.toString());
+            if (ownerKey) {
+                ownerCenterStudentMap.set(ownerKey, (ownerCenterStudentMap.get(ownerKey) ?? 0) + row.count);
+            }
+        }
         const subMap     = new Map<string, any>();
         for (const sub of subscriptions) {
             const key = sub.teacherId.toString();
@@ -208,9 +265,9 @@ export class AdminService {
 
         const enriched = tenants.map(t => {
             const isCenter = t.role === UserRole.centerOwner;
-            const center = isCenter ? centerMap.get(t._id.toString()) : null;
+            const center = isCenter ? mainCenterMap.get(t._id.toString()) : null;
             const studentCount = isCenter
-                ? (center ? (centerStudentMap.get(center._id.toString()) ?? 0) : 0)
+                ? (ownerCenterStudentMap.get(t._id.toString()) ?? 0)
                 : (studentMap.get(t._id.toString()) ?? 0);
 
             return {
@@ -224,22 +281,50 @@ export class AdminService {
         return { data: enriched, pagination: { total, page, limit, totalPages: Math.ceil(total / limit) } };
     }
 
-    // ── Single teacher full detail ────────────────────────────────────
+    // ── Single tenant (teacher or centerOwner) full detail ────────────
     static async getTenantDetail(teacherId: string) {
         const now        = new Date();
         const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-        const [teacher, studentCount, groupCount, sessionsThisMonth, subscription] = await Promise.all([
-            UserModel.findOne({ _id: teacherId, role: UserRole.teacher }).select('-password').lean(),
+        const tenant = await UserModel.findOne({
+            _id: teacherId,
+            role: { $in: [UserRole.teacher, UserRole.centerOwner] },
+        }).select('-password').lean();
+
+        if (!tenant) return null;
+
+        if (tenant.role === UserRole.centerOwner) {
+            const centers = await CenterModel.find({ ownerId: tenant._id }).lean();
+            const centerIds = centers.map(c => c._id);
+            const mainCenter = centers.find(c => !c.parentCenterId) ?? centers[0];
+
+            const [studentCount, groupCount, sessionsThisMonth, subscription] = await Promise.all([
+                centerIds.length > 0 ? CenterStudentModel.countDocuments({ centerId: { $in: centerIds } }) : 0,
+                centerIds.length > 0 ? CenterGroupModel.countDocuments({ centerId: { $in: centerIds } }) : 0,
+                centerIds.length > 0 ? CenterSessionModel.countDocuments({ centerId: { $in: centerIds }, date: { $gte: monthStart } }) : 0,
+                SubscriptionModel.findOne({ teacherId: tenant._id }).sort({ endDate: -1 }).lean(),
+            ]);
+
+            return {
+                teacher: {
+                    ...tenant,
+                    centerName: mainCenter?.name || tenant.centerName,
+                },
+                studentCount,
+                groupCount,
+                sessionsThisMonth,
+                subscription,
+            };
+        }
+
+        const [studentCount, groupCount, sessionsThisMonth, subscription] = await Promise.all([
             StudentModel.countDocuments({ teacherId }),
             GroupModel.countDocuments({ teacherId }),
             SessionModel.countDocuments({ teacherId, date: { $gte: monthStart } }),
             SubscriptionModel.findOne({ teacherId }).sort({ endDate: -1 }).lean(),
         ]);
 
-        if (!teacher) return null;
-
-        return { teacher, studentCount, groupCount, sessionsThisMonth, subscription };
+        return { teacher: tenant, studentCount, groupCount, sessionsThisMonth, subscription };
     }
 
     // ── Update Tenant Profile ─────────────────────────────────────────

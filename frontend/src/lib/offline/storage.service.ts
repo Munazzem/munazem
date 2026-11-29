@@ -5,6 +5,7 @@
  * on students, reports, groups, sessions, exams, financial ledgers, and generic mutations.
  */
 
+import Cookies from 'js-cookie';
 import {
     STORES,
     getAllFromStore,
@@ -32,20 +33,28 @@ export interface OfflineStorageStats {
     centerGroupsCount?: number;
     centerStudentsCount?: number;
     centerCheckInsCount?: number;
+    centerCardsCount?: number;
     pendingOutboxCount: number;
     pendingMutationsCount: number;
+    failedMutationsCount?: number;
     pendingDeletionsCount?: number;
     lastPreloadAt: number | null;
 }
 
 export interface GenericOfflineMutation {
     id: string;
+    idempotencyKey?: string;
+    ownerUserId?: string | null;
+    branchId?: string | null;
+    localEntityId?: string;
+    capturedAt?: string;
     url: string;
     method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     data?: any;
     createdAt: number;
     status: 'QUEUED' | 'SYNCING' | 'RESOLVED' | 'FAILED';
     description?: string;
+    lastError?: string;
     retryCount?: number;
 }
 
@@ -280,14 +289,26 @@ export class OfflineStorageService {
      */
     static async saveOneOfflineSession(session: any): Promise<void> {
         if (!session || !session._id) return;
+        if (session.status === 'ACTIVE') {
+            session = { ...session, status: 'IN_PROGRESS' };
+        }
         await putOneInStore(STORES.SESSIONS, session);
+    }
+
+    /**
+     * Delete a session locally.
+     */
+    static async deleteOfflineSession(id: string): Promise<void> {
+        if (!id) return;
+        await deleteFromStore(STORES.SESSIONS, id);
     }
 
     /**
      * Retrieve cached sessions, optionally filtered by groupId, date, or status.
      */
     static async getOfflineSessions(filters?: { groupId?: string; date?: string; status?: string } | string): Promise<any[]> {
-        const all = await getAllFromStore<any>(STORES.SESSIONS);
+        const rawAll = await getAllFromStore<any>(STORES.SESSIONS);
+        const all = rawAll.map(s => (s?.status === 'ACTIVE' ? { ...s, status: 'IN_PROGRESS' } : s));
         if (!filters) return all;
 
         const groupId = typeof filters === 'string' ? filters : filters.groupId;
@@ -311,8 +332,16 @@ export class OfflineStorageService {
 
             if (date) {
                 if (!s.date) return false;
-                const sDate = typeof s.date === 'string' ? s.date.split('T')[0] : new Date(s.date).toISOString().split('T')[0];
-                if (sDate !== date) return false;
+                const rawDateStr = typeof s.date === 'string' ? s.date.split('T')[0] : '';
+                const dObj = new Date(s.date);
+                const localDateStr = !isNaN(dObj.getTime())
+                    ? [
+                        dObj.getFullYear(),
+                        String(dObj.getMonth() + 1).padStart(2, '0'),
+                        String(dObj.getDate()).padStart(2, '0'),
+                    ].join('-')
+                    : '';
+                if (rawDateStr !== date && localDateStr !== date) return false;
             }
 
             return true;
@@ -323,7 +352,11 @@ export class OfflineStorageService {
      * Retrieve a session by _id.
      */
     static async getOfflineSessionById(id: string): Promise<any | undefined> {
-        return await getByIdFromStore<any>(STORES.SESSIONS, id);
+        const session = await getByIdFromStore<any>(STORES.SESSIONS, id);
+        if (session && session.status === 'ACTIVE') {
+            return { ...session, status: 'IN_PROGRESS' };
+        }
+        return session;
     }
 
     // ── Attendance Records ───────────────────────────────────────────────────
@@ -337,6 +370,74 @@ export class OfflineStorageService {
     }
 
     /**
+     * Synchronize a session's attendance records in IndexedDB with fresh server records.
+     * If there are still unsynced local attendance mutations for this session, keeps them merged
+     * so attendance never disappears while OfflineSyncWorker is still flushing the outbox.
+     */
+    static async syncSessionAttendanceFromServer(sessionId: string, serverRecords: any[]): Promise<any[]> {
+        const safeServerRecords = Array.isArray(serverRecords) ? serverRecords : [];
+        try {
+            const [existingLocal, pendingOutbox, pendingGeneric] = await Promise.all([
+                this.getOfflineAttendanceRecords(sessionId),
+                OutboxService.getPendingMutations(sessionId),
+                this.getPendingGenericMutations(),
+            ]);
+
+            const hasPendingGenericAtt = pendingGeneric.some(
+                m => m.url?.includes('/attendance') && JSON.stringify(m.data || {}).includes(sessionId)
+            );
+            const hasPendingForSession = pendingOutbox.length > 0 || hasPendingGenericAtt;
+
+            const serverStudentIds = new Set(
+                safeServerRecords
+                    .map(r => (typeof r.studentId === 'object' ? r.studentId?._id : r.studentId)?.toString())
+                    .filter(Boolean)
+            );
+
+            if (!hasPendingForSession) {
+                // All offline attendance for this session has synced; remove temporary local records for this session
+                for (const loc of existingLocal) {
+                    const idStr = (loc?._id || '').toString();
+                    if (idStr.startsWith('temp-') || idStr.startsWith('loc_')) {
+                        await deleteFromStore(STORES.ATTENDANCE, idStr);
+                    }
+                }
+                if (safeServerRecords.length > 0) {
+                    await putManyInStore(STORES.ATTENDANCE, safeServerRecords);
+                }
+                return safeServerRecords;
+            }
+
+            // Still syncing: preserve local unsynced records not yet present in server response
+            const unsyncedLocalToKeep = existingLocal.filter(loc => {
+                const sId = (typeof loc.studentId === 'object' ? loc.studentId?._id : loc.studentId)?.toString();
+                return sId && !serverStudentIds.has(sId);
+            });
+
+            if (safeServerRecords.length > 0) {
+                await putManyInStore(STORES.ATTENDANCE, safeServerRecords);
+            }
+
+            return [...unsyncedLocalToKeep, ...safeServerRecords];
+        } catch (err) {
+            console.warn('[OfflineStorage] syncSessionAttendanceFromServer warning:', err);
+            if (safeServerRecords.length > 0) {
+                await putManyInStore(STORES.ATTENDANCE, safeServerRecords);
+            }
+            return safeServerRecords;
+        }
+    }
+
+    static async deleteOfflineAttendanceRecord(id: string): Promise<void> {
+        if (!id) return;
+        await deleteFromStore(STORES.ATTENDANCE, id);
+    }
+
+    static async saveOfflineAttendance(records: any[]): Promise<void> {
+        return this.saveOfflineAttendanceRecords(records);
+    }
+
+    /**
      * Retrieve cached attendance records for a specific session.
      */
     static async getOfflineAttendanceRecords(sessionId: string): Promise<any[]> {
@@ -345,6 +446,35 @@ export class OfflineStorageService {
             const rSessionId = typeof r.sessionId === 'object' ? r.sessionId?._id : r.sessionId;
             return rSessionId === sessionId;
         });
+    }
+
+    static async getOfflineAttendanceBySession(sessionId: string): Promise<any[]> {
+        return this.getOfflineAttendanceRecords(sessionId);
+    }
+
+    static async getOfflineAttendanceByGroup(groupId: string): Promise<any[]> {
+        const [sessions, allAtt] = await Promise.all([
+            this.getOfflineSessions({ groupId }),
+            getAllFromStore<any>(STORES.ATTENDANCE),
+        ]);
+        const sessionIds = new Set(sessions.map((s: any) => s._id));
+        return allAtt.filter((r: any) => {
+            const rSid = typeof r.sessionId === 'object' ? r.sessionId?._id : r.sessionId;
+            const rGid = typeof r.groupId === 'object' ? r.groupId?._id : r.groupId;
+            return sessionIds.has(rSid) || rGid === groupId;
+        });
+    }
+
+    static async getOfflineFinancialTransactions(): Promise<any[]> {
+        const today = new Date().toISOString().split('T')[0];
+        const now = new Date();
+        const [daily, monthly] = await Promise.all([
+            this.getDailyLedger(today),
+            this.getMonthlyLedger(now.getFullYear(), now.getMonth() + 1),
+        ]);
+        if (monthly && Array.isArray(monthly.transactions)) return monthly.transactions;
+        if (daily && Array.isArray(daily.transactions)) return daily.transactions;
+        return [];
     }
 
     // ── Exams ────────────────────────────────────────────────────────────────
@@ -360,7 +490,7 @@ export class OfflineStorageService {
     /**
      * Retrieve cached exams, optionally filtered by gradeLevel and status.
      */
-    static async getOfflineExams(params?: { gradeLevel?: string; status?: string }): Promise<any[]> {
+    static async getOfflineExams(params?: { gradeLevel?: string; status?: string; groupId?: string }): Promise<any[]> {
         const all = await getAllFromStore<any>(STORES.EXAMS);
         if (!params) return all;
 
@@ -370,6 +500,12 @@ export class OfflineStorageService {
         }
         if (params.status) {
             filtered = filtered.filter(e => e.status === params.status);
+        }
+        if (params.groupId) {
+            filtered = filtered.filter(e => {
+                const gid = typeof e.groupId === 'object' ? e.groupId?._id : e.groupId;
+                return gid === params.groupId;
+            });
         }
         return filtered;
     }
@@ -435,8 +571,54 @@ export class OfflineStorageService {
         return await getKeyVal<any>(`daily_summary_${date}`);
     }
 
-    static async saveDailyLedger(date: string, data: any): Promise<void> {
+    static async saveDailyLedger(date: string, data: any, isLocalUpdate = false): Promise<any> {
+        if (!isLocalUpdate && data && typeof data === 'object') {
+            try {
+                const [existing, pendingMutations] = await Promise.all([
+                    this.getDailyLedger(date),
+                    this.getPendingGenericMutations(),
+                ]);
+                const hasPendingPayments = pendingMutations.some(m => m.url?.includes('/payments'));
+                if (hasPendingPayments && existing && Array.isArray(existing.transactions)) {
+                    const pendingLocalTxs = existing.transactions.filter(
+                        (tx: any) => tx && (tx.isPendingSync || tx.offlinePending || tx._id?.toString().startsWith('loc_tx_'))
+                    );
+                    if (pendingLocalTxs.length > 0) {
+                        const serverTxs = Array.isArray(data.transactions) ? data.transactions : [];
+                        const serverTxIds = new Set(
+                            serverTxs.map((t: any) => (t._id || t.transactionId)?.toString()).filter(Boolean)
+                        );
+                        const unmergedLocalTxs = pendingLocalTxs.filter(
+                            (t: any) => !serverTxIds.has((t._id || t.transactionId)?.toString())
+                        );
+                        if (unmergedLocalTxs.length > 0) {
+                            const extraIncome = unmergedLocalTxs
+                                .filter((t: any) => t.type === 'INCOME')
+                                .reduce((sum: number, t: any) => sum + (Number(t.paidAmount) || 0), 0);
+                            const extraExpense = unmergedLocalTxs
+                                .filter((t: any) => t.type === 'EXPENSE')
+                                .reduce((sum: number, t: any) => sum + (Number(t.paidAmount) || 0), 0);
+
+                            const mergedIncome = (Number(data.totalIncome) || 0) + extraIncome;
+                            const mergedExpenses = (Number(data.totalExpenses) || 0) + extraExpense;
+                            const mergedData = {
+                                ...data,
+                                transactions: [...unmergedLocalTxs, ...serverTxs],
+                                totalIncome: mergedIncome,
+                                totalExpenses: mergedExpenses,
+                                netBalance: mergedIncome - mergedExpenses,
+                            };
+                            await setKeyVal(`daily_ledger_${date}`, mergedData);
+                            return mergedData;
+                        }
+                    }
+                }
+            } catch (err) {
+                console.warn('[OfflineStorage] saveDailyLedger merge warning:', err);
+            }
+        }
         await setKeyVal(`daily_ledger_${date}`, data);
+        return data;
     }
 
     static async getDailyLedger(date: string): Promise<any | undefined> {
@@ -526,6 +708,7 @@ export class OfflineStorageService {
         ledger.netBalance = (ledger.totalIncome || 0) - (ledger.totalExpenses || 0);
 
         await this.saveDailyLedger(date, ledger);
+        await this.saveDailyLedger(date, ledger, true);
 
         // 2. Update Daily Summary
         const summary = (await this.getDailySummary(date)) || {
@@ -648,6 +831,7 @@ export class OfflineStorageService {
         ledger.netBalance = (ledger.totalIncome || 0) - (ledger.totalExpenses || 0);
 
         await this.saveDailyLedger(targetDate, ledger);
+        await this.saveDailyLedger(targetDate, ledger, true);
 
         if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('munazem:offline-transaction-deleted', {
@@ -691,6 +875,7 @@ export class OfflineStorageService {
                 ledger.netBalance = (ledger.totalIncome || 0) - (ledger.totalExpenses || 0);
 
                 await this.saveDailyLedger(targetDate, ledger);
+                await this.saveDailyLedger(targetDate, ledger, true);
             }
         }
 
@@ -731,6 +916,7 @@ export class OfflineStorageService {
         ledger.netBalance = (ledger.totalIncome || 0) - (ledger.totalExpenses || 0);
 
         await this.saveDailyLedger(targetDate, ledger);
+        await this.saveDailyLedger(targetDate, ledger, true);
 
         const allMut = await this.getPendingGenericMutations();
         const deleteMut = allMut.find((m: any) => m.url === `/payments/${transactionId}` && m.method === 'DELETE');
@@ -1301,6 +1487,7 @@ export class OfflineStorageService {
         search?: string;
         gradeLevel?: string;
         stage?: string;
+        groupId?: string;
         isActive?: boolean | string;
         page?: number;
         limit?: number;
@@ -1319,6 +1506,12 @@ export class OfflineStorageService {
             if (params.isActive !== undefined && params.isActive !== '') {
                 const activeBool = String(params.isActive) === 'true';
                 filtered = filtered.filter((s) => s.isActive === activeBool);
+            }
+            if (params.groupId) {
+                filtered = filtered.filter((s) => {
+                    const gids = Array.isArray(s.groupIds) ? s.groupIds : (s.groupId ? [s.groupId] : []);
+                    return gids.some((g: any) => (typeof g === 'object' ? g?._id : g) === params.groupId);
+                });
             }
             if (params.gradeLevel && params.gradeLevel !== 'ALL') {
                 filtered = filtered.filter((s) => s.gradeLevel === params.gradeLevel);
@@ -1434,7 +1627,7 @@ export class OfflineStorageService {
         await putOneInStore(STORES.CENTER_ENROLLMENTS, enrollment);
     }
 
-    static async getOfflineCenterEnrollments(params?: { type?: string; packageId?: string; isActive?: boolean | string }): Promise<any[]> {
+    static async getOfflineCenterEnrollments(params?: { type?: string; packageId?: string; studentId?: string; isActive?: boolean | string }): Promise<any[]> {
         const all = await getAllFromStore<any>(STORES.CENTER_ENROLLMENTS);
         if (!params) return all;
 
@@ -1445,6 +1638,10 @@ export class OfflineStorageService {
             }
             if (params.type && e.type !== params.type) return false;
             if (params.packageId && e.packageId !== params.packageId) return false;
+            if (params.studentId) {
+                const sid = typeof e.studentId === 'object' ? e.studentId?._id : e.studentId;
+                if (sid !== params.studentId) return false;
+            }
             return true;
         });
     }
@@ -1468,13 +1665,21 @@ export class OfflineStorageService {
         await putOneInStore(STORES.CENTER_ATTENDANCE, record);
     }
 
-    static async getOfflineGroupAttendance(groupId: string, date: string): Promise<any[]> {
+    static async getOfflineGroupAttendance(groupId: string, date?: string): Promise<any[]> {
         const all = await getAllFromStore<any>(STORES.CENTER_ATTENDANCE);
         return all.filter((r) => {
             const gid = typeof r.groupId === 'object' ? r.groupId?._id : r.groupId;
-            const rDate = r.date ? r.date.split('T')[0] : '';
-            return gid === groupId && rDate === date;
+            if (gid !== groupId) return false;
+            if (date) {
+                const rDate = r.date ? r.date.split('T')[0] : '';
+                return rDate === date;
+            }
+            return true;
         });
+    }
+
+    static async getOfflineCenterAttendanceByGroup(groupId: string, date?: string): Promise<any[]> {
+        return this.getOfflineGroupAttendance(groupId, date);
     }
 
     static async saveOfflineCenterCheckIns(checkIns: any[]): Promise<void> {
@@ -1746,29 +1951,54 @@ export class OfflineStorageService {
 
     // ── Generic Offline Mutations Outbox (CRUD Operations) ────────────────────
 
+    static generateIdempotencyKey(): string {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            return crypto.randomUUID();
+        }
+        return `idem_${Date.now()}_${Math.random().toString(36).substring(2, 12)}`;
+    }
+
+    static notifyOutboxChanged(): void {
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('munazem:outbox-changed'));
+        }
+    }
+
     static async queueGenericMutation(mutation: Omit<GenericOfflineMutation, 'id' | 'createdAt' | 'status'>): Promise<string> {
         // NEVER queue authentication or authorization requests
         if (mutation.url && (mutation.url.startsWith('/auth') || mutation.url.includes('/auth/'))) {
             return '';
         }
         const id = `mut_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+        const ownerUserId = mutation.ownerUserId ?? (await this.getCurrentUserId().catch(() => null));
+        const branchId = mutation.branchId ?? (typeof window !== 'undefined' ? (Cookies.get('selectedBranchId') || null) : null);
         const record: GenericOfflineMutation = {
             ...mutation,
             id,
+            idempotencyKey: mutation.idempotencyKey || this.generateIdempotencyKey(),
+            ownerUserId,
+            branchId,
+            capturedAt: mutation.capturedAt || new Date().toISOString(),
             createdAt: Date.now(),
             status: 'QUEUED',
             retryCount: 0,
         };
         await putOneInStore(STORES.MUTATIONS, record);
+        this.notifyOutboxChanged();
         return id;
     }
 
-    static async getPendingGenericMutations(): Promise<GenericOfflineMutation[]> {
+    static async getPendingGenericMutations(currentUserId?: string | null): Promise<GenericOfflineMutation[]> {
         const all = await getAllFromStore<GenericOfflineMutation>(STORES.MUTATIONS);
+        const activeUserId = currentUserId !== undefined ? currentUserId : await this.getCurrentUserId().catch(() => null);
         const valid = all.filter(m => {
             // Clean up any stray auth mutations that should never have been queued
             if (m.url && (m.url.startsWith('/auth') || m.url.includes('/auth/'))) {
-                this.removeGenericMutation(m.id).catch(() => {});
+                this.removeGenericMutation(m.id).catch(() => { });
+                return false;
+            }
+            // Cross-tenant isolation: never replay another user's queued mutations
+            if (activeUserId && m.ownerUserId && m.ownerUserId !== String(activeUserId)) {
                 return false;
             }
             return m.status === 'QUEUED' || (m.status === 'FAILED' && (m.retryCount || 0) < 5);
@@ -1776,17 +2006,145 @@ export class OfflineStorageService {
         return valid.sort((a, b) => a.createdAt - b.createdAt);
     }
 
-    static async removeGenericMutation(id: string): Promise<void> {
-        await deleteFromStore(STORES.MUTATIONS, id);
+    static async getFailedGenericMutations(currentUserId?: string | null): Promise<GenericOfflineMutation[]> {
+        const all = await getAllFromStore<GenericOfflineMutation>(STORES.MUTATIONS);
+        const activeUserId = currentUserId !== undefined ? currentUserId : await this.getCurrentUserId().catch(() => null);
+        return all
+            .filter(m => {
+                if (activeUserId && m.ownerUserId && m.ownerUserId !== String(activeUserId)) return false;
+                return m.status === 'FAILED' && (m.retryCount || 0) >= 5;
+            })
+            .sort((a, b) => b.createdAt - a.createdAt);
     }
 
-    static async markGenericMutationFailed(id: string, errorMsg?: string): Promise<void> {
+    static async retryFailedGenericMutation(id: string): Promise<void> {
+        const item = await getByIdFromStore<GenericOfflineMutation>(STORES.MUTATIONS, id);
+        if (item) {
+            item.status = 'QUEUED';
+            item.retryCount = 0;
+            item.lastError = undefined;
+            await putOneInStore(STORES.MUTATIONS, item);
+            this.notifyOutboxChanged();
+        }
+    }
+
+    static async retryAllFailedGenericMutations(currentUserId?: string | null): Promise<number> {
+        const failed = await this.getFailedGenericMutations(currentUserId);
+        for (const item of failed) {
+            item.status = 'QUEUED';
+            item.retryCount = 0;
+            item.lastError = undefined;
+            await putOneInStore(STORES.MUTATIONS, item);
+        }
+        if (failed.length > 0) this.notifyOutboxChanged();
+        return failed.length;
+    }
+
+    static async removeGenericMutation(id: string): Promise<void> {
+        await deleteFromStore(STORES.MUTATIONS, id);
+        this.notifyOutboxChanged();
+    }
+
+    static async markGenericMutationFailed(id: string, errorMsg?: string, permanent = false): Promise<void> {
         const item = await getByIdFromStore<GenericOfflineMutation>(STORES.MUTATIONS, id);
         if (item) {
             item.status = 'FAILED';
-            item.retryCount = (item.retryCount || 0) + 1;
-            item.description = errorMsg || item.description;
+            item.retryCount = permanent ? 99 : (item.retryCount || 0) + 1;
+            item.lastError = errorMsg || 'تعذر تنفيذ العملية على الخادم';
             await putOneInStore(STORES.MUTATIONS, item);
+            this.notifyOutboxChanged();
+        }
+    }
+
+    // ── Persistent Local-to-Server ID Map (Temp ID Remapping across batches/reloads) ─
+
+    static async getLocalToServerIdMap(): Promise<Record<string, string>> {
+        return (await getKeyVal<Record<string, string>>('_local_to_server_id_map')) || {};
+    }
+
+    static async saveLocalToServerId(localId: string, serverId: string): Promise<void> {
+        if (!localId || !serverId) return;
+        const current = await this.getLocalToServerIdMap();
+        current[localId] = serverId;
+        // Keep map bounded to latest 500 mappings
+        const entries = Object.entries(current);
+        const trimmed = entries.length > 500 ? Object.fromEntries(entries.slice(-500)) : current;
+        await setKeyVal('_local_to_server_id_map', trimmed);
+    }
+
+    // ── Center Extended Offline Caches (Affairs, Treasuries, Smart Cards) ─────
+
+    static async saveOfflineCenterAffairs(data: any): Promise<void> {
+        await setKeyVal('center_student_affairs', { data, updatedAt: Date.now() });
+    }
+
+    static async getOfflineCenterAffairs(): Promise<any | null> {
+        const rec = await getKeyVal<{ data: any; updatedAt: number }>('center_student_affairs');
+        return rec?.data ?? null;
+    }
+
+    static async saveOfflineCenterTreasuries(data: any): Promise<void> {
+        await setKeyVal('center_treasuries', { data, updatedAt: Date.now() });
+    }
+
+    static async getOfflineCenterTreasuries(): Promise<any | null> {
+        const rec = await getKeyVal<{ data: any; updatedAt: number }>('center_treasuries');
+        return rec?.data ?? null;
+    }
+
+    static async saveOfflineCenterCards(cards: any[]): Promise<void> {
+        if (!Array.isArray(cards)) return;
+        await setKeyVal('center_cards_list', { cards, updatedAt: Date.now() });
+    }
+
+    static async getOfflineCenterCards(): Promise<any[]> {
+        const rec = await getKeyVal<{ cards: any[]; updatedAt: number }>('center_cards_list');
+        return Array.isArray(rec?.cards) ? rec.cards : [];
+    }
+
+    /**
+     * Purge temporary offline-created records (e.g. loc_sess_*, loc_stu_*, loc_att_*, temp-*)
+     * once all pending offline mutations have been synced to the server, preventing ghost duplicates.
+     */
+    static async purgeSyncedLocalRecords(): Promise<void> {
+        try {
+            const [pendingGeneric, pendingOutbox] = await Promise.all([
+                this.getPendingGenericMutations(),
+                OutboxService.getPendingCount(),
+            ]);
+            if (pendingGeneric.length > 0 || pendingOutbox > 0) {
+                return; // Still have unsynced mutations — keep local records intact
+            }
+
+            const storesToClean = [
+                STORES.STUDENTS,
+                STORES.GROUPS,
+                STORES.SESSIONS,
+                STORES.ATTENDANCE,
+                STORES.EXAMS,
+                STORES.NOTEBOOKS,
+                STORES.USERS,
+                STORES.CENTER_TEACHERS,
+                STORES.CENTER_PACKAGES,
+                STORES.CENTER_GROUPS,
+                STORES.CENTER_STUDENTS,
+                STORES.CENTER_ENROLLMENTS,
+                STORES.CENTER_ATTENDANCE,
+                STORES.CENTER_CHECKINS,
+                STORES.CENTER_SUPERVISORS,
+            ];
+
+            for (const storeName of storesToClean) {
+                const items = await getAllFromStore<any>(storeName);
+                for (const item of items) {
+                    const idStr = (item?._id || '').toString();
+                    if (idStr.startsWith('loc_') || idStr.startsWith('temp-') || item?.isOfflineCreated) {
+                        await deleteFromStore(storeName, idStr);
+                    }
+                }
+            }
+        } catch (err) {
+            console.warn('[OfflineStorage] purgeSyncedLocalRecords warning:', err);
         }
     }
 
@@ -1845,8 +2203,10 @@ export class OfflineStorageService {
             centerGroups,
             centerStudents,
             centerCheckIns,
+            centerCards,
             pendingOutbox,
-            pendingMutations,
+            pendingGenericList,
+            failedGenericList,
             lastPreloadAt,
         ] = await Promise.all([
             getAllFromStore(STORES.STUDENTS),
@@ -1860,13 +2220,14 @@ export class OfflineStorageService {
             getAllFromStore(STORES.CENTER_GROUPS),
             getAllFromStore(STORES.CENTER_STUDENTS),
             getAllFromStore(STORES.CENTER_CHECKINS),
+            this.getOfflineCenterCards(),
             OutboxService.getPendingCount(),
-            this.getGenericMutationsCount(),
+            this.getPendingGenericMutations(),
+            this.getFailedGenericMutations(),
             this.getLastPreloadTime(),
         ]);
 
-        const allMut = await getAllFromStore<GenericOfflineMutation>(STORES.MUTATIONS);
-        const pendingDeletionsCount = allMut.filter(m => m.method === 'DELETE' && m.status === 'QUEUED').length;
+        const pendingDeletionsCount = pendingGenericList.filter(m => m.method === 'DELETE' && m.status === 'QUEUED').length;
 
         return {
             studentsCount: students.length,
@@ -1880,8 +2241,10 @@ export class OfflineStorageService {
             centerGroupsCount: centerGroups.length,
             centerStudentsCount: centerStudents.length,
             centerCheckInsCount: centerCheckIns.length,
+            centerCardsCount: centerCards.length,
             pendingOutboxCount: pendingOutbox,
-            pendingMutationsCount: pendingMutations,
+            pendingMutationsCount: pendingGenericList.length,
+            failedMutationsCount: failedGenericList.length,
             pendingDeletionsCount,
             lastPreloadAt,
         };

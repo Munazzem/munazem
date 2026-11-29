@@ -2,8 +2,8 @@ import { z } from 'zod';
 
 export const createSubscriptionSchema = z.object({
   body: z.object({
-    teacherId: z.string().length(24, "معرف المعلم غير صالح"),
-    planTier: z.enum(['MINI', 'BASIC', 'PREMIUM']),
+    teacherId: z.string().length(24, "معرف الحساب غير صالح"),
+    planTier: z.enum(['MINI', 'BASIC', 'PREMIUM', 'CENTER']),
     durationMonths: z.number().min(1, 'المدة يجب أن تكون شهراً واحداً على الأقل').optional(),
     isFreeTrial: z.boolean().optional(),
     studentsCount: z.number().min(0, "عدد الطلاب غير صالح").optional(),

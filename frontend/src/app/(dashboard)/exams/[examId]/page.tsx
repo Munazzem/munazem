@@ -120,7 +120,17 @@ const buildExamWhatsAppMessage = (
 };
 
 export default function ExamDetailPage() {
-    const { examId } = useParams<{ examId: string }>();
+    const rawParams = useParams<{ examId: string }>();
+    const examId = (() => {
+        const fromParams = rawParams?.examId;
+        if (fromParams && fromParams !== '__offline_id__') return fromParams;
+        if (typeof window !== 'undefined') {
+            const m = window.location.pathname.match(/^\/exams\/([^/]+)/);
+            if (m && m[1] && m[1] !== '__offline_id__') return decodeURIComponent(m[1]);
+        }
+        return fromParams || '';
+    })();
+    const isValidExamId = Boolean(examId && examId !== '__offline_id__');
     const router     = useRouter();
     const user       = useAuthStore((s) => s.user);
     const isTeacher =
@@ -139,6 +149,7 @@ export default function ExamDetailPage() {
     const { data: exam, isLoading: examLoading, isError: examError } = useQuery({
         queryKey: ['exam', examId],
         queryFn:  () => fetchExamById(examId),
+        enabled:  isValidExamId,
     });
 
     useEffect(() => {
@@ -150,7 +161,7 @@ export default function ExamDetailPage() {
     const { data: resultsData, isLoading: resultsLoading } = useQuery({
         queryKey: ['exam-results', examId],
         queryFn:  () => getExamResults(examId),
-        enabled:  activeTab === 'results' && !!examId,
+        enabled:  activeTab === 'results' && isValidExamId,
     });
 
     const publishMutation = useMutation({

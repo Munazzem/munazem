@@ -23,6 +23,8 @@ export interface IStudent {
     consecutiveAbsences?: number; // عدد مرات الغياب المتتالي
     groupAssignedAt?: Date; // تاريخ الانضمام للمجموعة الحالية (لتفادي احتساب غيابات سابقة من المجموعة الجديدة)
     centerId?: Types.ObjectId | null; // للمراكز التعليمية
+    deletedAt?: Date | null; // تاريخ الحذف المؤقت (Soft Delete)
+    deletedBy?: Types.ObjectId | null; // المستخدم الذي قام بالحذف
     createdAt?: Date;
     updatedAt?: Date;
 }

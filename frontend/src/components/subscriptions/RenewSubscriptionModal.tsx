@@ -46,7 +46,7 @@ import { Input } from '@/components/ui/input';
 import type { ISubscription } from '@/types/subscription.types';
 
 const schema = z.object({
-    planTier: z.enum(['MINI', 'BASIC', 'PREMIUM'] as const),
+    planTier: z.enum(['MINI', 'BASIC', 'PREMIUM', 'CENTER'] as const),
     durationMonths: z.number().min(1, 'المدة يجب أن تكون شهراً واحداً على الأقل'),
     studentsCount: z.number().min(0, 'عدد الطلاب يجب أن يكون 0 أو أكثر').optional(),
     paymentMethod: z.string().optional(),
@@ -58,6 +58,7 @@ const PLAN_CARD_STYLE: Record<SubscriptionPlan, { color: string; border: string;
     MINI:    { color: 'text-indigo-600', border: 'border-indigo-500', bg: 'bg-indigo-50' },
     BASIC:   { color: 'text-blue-600',   border: 'border-blue-500',   bg: 'bg-blue-50'   },
     PREMIUM: { color: 'text-amber-600',  border: 'border-amber-500',  bg: 'bg-amber-50'  },
+    CENTER:  { color: 'text-purple-600', border: 'border-purple-500', bg: 'bg-purple-50' },
 };
 
 interface Props {

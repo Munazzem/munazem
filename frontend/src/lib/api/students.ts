@@ -109,10 +109,41 @@ export const updateStudent = async (id: string, data: UpdateStudentDTO): Promise
 };
 
 /**
- * Delete a student
+ * Soft-delete a student (moves to trash)
  */
 export const deleteStudent = async (id: string): Promise<void> => {
     await apiClient.delete(`/students/${id}`);
+};
+
+/**
+ * Fetch soft-deleted students (trash)
+ */
+export const fetchDeletedStudents = async (params?: {
+    page?: number;
+    limit?: number;
+    search?: string;
+}): Promise<PaginatedStudentsResponse> => {
+    const query = new URLSearchParams();
+    if (params?.page) query.append('page', params.page.toString());
+    if (params?.limit) query.append('limit', params.limit.toString());
+    if (params?.search) query.append('search', params.search);
+    const res = await apiClient.get(`/students/deleted?${query.toString()}`);
+    return (res as any).data;
+};
+
+/**
+ * Restore a soft-deleted student from trash
+ */
+export const restoreStudent = async (id: string): Promise<StudentWithGroup> => {
+    const res = await apiClient.post(`/students/${id}/restore`);
+    return (res as any).data;
+};
+
+/**
+ * Permanently delete a student from trash
+ */
+export const permanentDeleteStudent = async (id: string): Promise<void> => {
+    await apiClient.delete(`/students/${id}/permanent`);
 };
 
 /**

@@ -13,7 +13,7 @@ const safeLocalStorage = {
             if (typeof window !== 'undefined') {
                 return localStorage.getItem(key);
             }
-        } catch {}
+        } catch { }
         return null;
     },
     setItem: (key: string, value: string): void => {
@@ -21,14 +21,14 @@ const safeLocalStorage = {
             if (typeof window !== 'undefined') {
                 localStorage.setItem(key, value);
             }
-        } catch {}
+        } catch { }
     },
     removeItem: (key: string): void => {
         try {
             if (typeof window !== 'undefined') {
                 localStorage.removeItem(key);
             }
-        } catch {}
+        } catch { }
     },
 };
 
@@ -44,7 +44,7 @@ async function purgeOfflineCache(): Promise<void> {
 
         // Also clear the React Query IDB persister key
         const { deleteKeyVal } = await import('@/lib/offline/db');
-        await deleteKeyVal('REACT_QUERY_OFFLINE_CACHE').catch(() => {});
+        await deleteKeyVal('REACT_QUERY_OFFLINE_CACHE').catch(() => { });
 
         console.log('[AuthStore] ✅ Offline IndexedDB cache purged on logout.');
     } catch (err) {
@@ -52,59 +52,130 @@ async function purgeOfflineCache(): Promise<void> {
     }
 }
 
+const AUTH_COOKIE_EXPIRES_DAYS = 30;
+
+function setTokenCookie(token: string): void {
+    try {
+        Cookies.set('token', token, {
+            expires: AUTH_COOKIE_EXPIRES_DAYS,
+            path: '/',
+            secure: process.env.NODE_ENV === 'production',
+            sameSite: 'lax',
+        });
+    } catch (cookieErr) {
+        console.error('Failed to set auth cookie:', cookieErr);
+    }
+}
+
+function readPersistedAuthSnapshot(): { user: any | null; token: string | null } {
+    try {
+        const raw = safeLocalStorage.getItem('auth-storage');
+        if (!raw) return { user: null, token: null };
+        const parsed = JSON.parse(raw);
+        const state = parsed?.state || parsed;
+        return {
+            user: state?.user || null,
+            token: state?.token || null,
+        };
+    } catch {
+        return { user: null, token: null };
+    }
+}
+
+function resolveInitialToken(): string | null {
+    if (typeof window === 'undefined') return null;
+    const cookieToken = Cookies.get('token');
+    if (cookieToken) return cookieToken;
+
+    const snapshot = readPersistedAuthSnapshot();
+    if (snapshot.token) {
+        setTokenCookie(snapshot.token);
+        return snapshot.token;
+    }
+    if (snapshot.user) {
+        // Legacy session upgrade: user was persisted before token persistence was added
+        const fallbackToken = 'offline_session_restored';
+        setTokenCookie(fallbackToken);
+        return fallbackToken;
+    }
+    return null;
+}
+
 /**
  * Zustand Store for Global Authentication State.
- * Utilizes persist middleware to retain user data across page reloads.
+ * Utilizes persist middleware to retain user and token across page reloads and offline restarts.
  */
 export const useAuthStore = create<AuthState>()(
     persist(
-        (set) => ({
-            user: null,
-            token: typeof window !== 'undefined' ? Cookies.get('token') || null : null,
-            isAuthenticated: typeof window !== 'undefined' ? !!Cookies.get('token') : false,
-            
-            login: (user, token) => {
-                const normalizedUser = user ? {
-                    ...user,
-                    id: user.id || (user as any)._id,
-                } : null;
-                
-                try {
-                    Cookies.set('token', token, {
-                        expires: 1,
-                        path: '/',
-                        secure: process.env.NODE_ENV === 'production',
-                        sameSite: 'lax',
-                    });
-                } catch (cookieErr) {
-                    console.error('Failed to set auth cookie:', cookieErr);
-                }
+        (set, get) => {
+            const initialToken = resolveInitialToken();
+            const initialSnapshot = typeof window !== 'undefined' ? readPersistedAuthSnapshot() : { user: null, token: null };
 
-                set({ user: normalizedUser, token, isAuthenticated: true });
-            },
-            
-            logout: () => {
-                try {
-                    Cookies.remove('token', { path: '/' });
-                } catch {}
-                if (typeof window !== 'undefined') {
-                    safeLocalStorage.removeItem('auth-storage');
+            return {
+                user: initialSnapshot.user,
+                token: initialToken,
+                isAuthenticated: !!initialToken || !!initialSnapshot.user,
+
+                login: (user, token) => {
+                    const prevUser = get().user;
+                    const normalizedUser = user ? {
+                        ...user,
+                        id: user.id || (user as any)._id,
+                    } : null;
+
+                    const isUserChanged = prevUser?.id && normalizedUser?.id && prevUser.id !== normalizedUser.id;
+                    const isNonCenterRole = normalizedUser && normalizedUser.role !== 'centerOwner' && normalizedUser.role !== 'centerSupervisor';
+                    if (isUserChanged || isNonCenterRole) {
+                        try {
+                            Cookies.remove('selectedBranchId', { path: '/' });
+                            Cookies.remove('selectedBranchId');
+                        } catch { }
+                    }
+
+                    if (token) {
+                        setTokenCookie(token);
+                    }
+
+                    set({ user: normalizedUser, token, isAuthenticated: true });
+                },
+
+                logout: () => {
                     try {
-                        localStorage.removeItem('REACT_QUERY_OFFLINE_CACHE');
-                    } catch {}
-                }
+                        Cookies.remove('token', { path: '/' });
+                        Cookies.remove('selectedBranchId', { path: '/' });
+                        Cookies.remove('selectedBranchId');
+                    } catch { }
+                    if (typeof window !== 'undefined') {
+                        safeLocalStorage.removeItem('auth-storage');
+                        try {
+                            localStorage.removeItem('REACT_QUERY_OFFLINE_CACHE');
+                        } catch { }
+                    }
 
-                // 🔑 Key fix: wipe ALL IndexedDB offline data to prevent cross-tenant leaks
-                purgeOfflineCache();
+                    // Wipe IndexedDB offline data on explicit logout to prevent cross-tenant leaks
+                    purgeOfflineCache();
 
-                set({ user: null, token: null, isAuthenticated: false });
-            },
-        }),
+                    set({ user: null, token: null, isAuthenticated: false });
+                },
+            };
+        },
         {
-            name: 'auth-storage', // name of item in the storage (must be unique)
+            name: 'auth-storage',
             storage: createJSONStorage(() => safeLocalStorage),
-            // We only need to persist the user object, as the token is managed by js-cookie for API requests
-            partialize: (state) => ({ user: state.user }),
+            partialize: (state) => ({ user: state.user, token: state.token }),
+            onRehydrateStorage: () => (state) => {
+                if (typeof window === 'undefined' || !state) return;
+                const cookieToken = Cookies.get('token');
+                const activeToken = cookieToken || state.token || (state.user ? 'offline_session_restored' : null);
+                if (activeToken) {
+                    // Refresh cookie expiry to 30 days so mobile browsers don't evict it after 24h
+                    setTokenCookie(activeToken);
+                    if (state.token !== activeToken || !state.isAuthenticated) {
+                        state.token = activeToken;
+                        state.isAuthenticated = true;
+                    }
+                }
+            },
         }
     )
 );

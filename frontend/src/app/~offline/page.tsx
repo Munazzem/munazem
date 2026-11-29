@@ -18,8 +18,11 @@ import {
     GraduationCap,
     QrCode,
     Wallet,
+    AlertTriangle,
+    Download,
+    Wifi,
 } from "lucide-react";
-import { OfflineStorageService, OfflineStorageStats } from "@/lib/offline/storage.service";
+import { OfflineStorageService, OfflineStorageStats, type GenericOfflineMutation } from "@/lib/offline/storage.service";
 import { useOfflineSyncStore } from "@/lib/store/offline-sync.store";
 import { useAuthStore } from "@/lib/store/auth.store";
 import { toast } from "sonner";
@@ -35,17 +38,25 @@ export default function OfflinePage() {
         examsCount: 0,
         pendingOutboxCount: 0,
         pendingMutationsCount: 0,
+        failedMutationsCount: 0,
         lastPreloadAt: null,
     });
+    const [failedMutations, setFailedMutations] = useState<GenericOfflineMutation[]>([]);
     const [loadingStats, setLoadingStats] = useState(true);
     const [syncing, setSyncing] = useState(false);
 
-    const flushQueue = useOfflineSyncStore((s) => s.flushQueue);
+    const forceOfflineMode = useOfflineSyncStore((s) => s.forceOfflineMode);
+    const setForceOfflineMode = useOfflineSyncStore((s) => s.setForceOfflineMode);
+    const triggerFullSync = useOfflineSyncStore((s) => s.triggerFullSync);
 
     const loadStats = async () => {
         try {
-            const data = await OfflineStorageService.getOfflineStorageStats();
+            const [data, failed] = await Promise.all([
+                OfflineStorageService.getOfflineStorageStats(),
+                OfflineStorageService.getFailedGenericMutations(),
+            ]);
             setStats(data);
+            setFailedMutations(failed);
         } catch (e) {
             console.error("Failed to load offline stats:", e);
         } finally {
@@ -55,28 +66,46 @@ export default function OfflinePage() {
 
     useEffect(() => {
         loadStats();
+        const onOutboxChanged = () => {
+            loadStats();
+        };
+        window.addEventListener('munazem:outbox-changed', onOutboxChanged);
+        return () => window.removeEventListener('munazem:outbox-changed', onOutboxChanged);
     }, []);
+
+    const totalPending = (stats.pendingOutboxCount || 0) + (stats.pendingMutationsCount || 0);
 
     const handleManualSync = async () => {
         if (!navigator.onLine) {
             toast.error("لا يوجد اتصال بالإنترنت حالياً للمزامنة");
             return;
         }
+        if (forceOfflineMode) {
+            setForceOfflineMode(false);
+        }
 
         setSyncing(true);
         try {
-            const result = await flushQueue();
-            if (result.synced > 0) {
-                toast.success(`تمت مزامنة ${result.synced} سجل بنجاح`);
-            } else {
-                toast.info("لا توجد سجلات جديدة تحتاج للمزامنة");
-            }
-            await loadStats();
+            triggerFullSync();
+            setTimeout(async () => {
+                await loadStats();
+                setSyncing(false);
+            }, 2500);
         } catch {
             toast.error("تعذر إتمام المزامنة، حاول مجدداً");
-        } finally {
             setSyncing(false);
         }
+    };
+
+    const handleExportFailedBackup = () => {
+        const blob = new Blob([JSON.stringify(failedMutations, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `munazem-failed-offline-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast.success('تم تصدير النسخة الاحتياطية بنجاح');
     };
 
     return (
@@ -118,18 +147,114 @@ export default function OfflinePage() {
                             تحديث وتنزيل البيانات أوفلاين
                         </button>
 
-                        {stats.pendingOutboxCount > 0 && (
+                        <button
+                            onClick={() => {
+                                const next = !forceOfflineMode;
+                                setForceOfflineMode(next);
+                                toast.info(
+                                    next
+                                        ? 'تم تفعيل الوضع المحلي اليدوي — سيعمل التطبيق بسرعة 0ms بدون انتظار شبكة'
+                                        : 'تم إيقاف الوضع اليدوي — جاري المزامنة مع السيرفر'
+                                );
+                            }}
+                            className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold shadow-sm active:scale-95 transition-all ${
+                                forceOfflineMode
+                                    ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                                    : 'bg-slate-200 dark:bg-gray-800 text-slate-800 dark:text-slate-100 hover:opacity-90'
+                            }`}
+                        >
+                            {forceOfflineMode ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
+                            {forceOfflineMode ? 'إيقاف الوضع اليدوي والمزامنة' : 'تفعيل وضع الأوفلاين اليدوي (للقاعات)'}
+                        </button>
+
+                        {totalPending > 0 && (
                             <button
                                 onClick={handleManualSync}
                                 disabled={syncing}
                                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-white text-xs sm:text-sm font-bold shadow-sm hover:bg-primary/90 active:scale-95 transition-all disabled:opacity-60"
                             >
                                 <Send className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
-                                مزامنة المعلق الآن ({stats.pendingOutboxCount})
+                                مزامنة المعلق الآن ({totalPending})
                             </button>
                         )}
                     </div>
                 </div>
+
+                {/* Failed / Dead-Letter Queue Review Panel */}
+                {failedMutations.length > 0 && (
+                    <div className="bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200/70 dark:border-rose-800/50 pb-3">
+                            <div className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
+                                <AlertTriangle className="w-5 h-5" />
+                                <h2 className="text-sm font-extrabold">
+                                    عمليات تحتاج مراجعة ({failedMutations.length})
+                                </h2>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    onClick={handleExportFailedBackup}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-gray-900 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300"
+                                >
+                                    <Download className="w-3.5 h-3.5" />
+                                    نسخة احتياطية JSON
+                                </button>
+                                <button
+                                    onClick={async () => {
+                                        const count = await OfflineStorageService.retryAllFailedGenericMutations();
+                                        if (count > 0) {
+                                            toast.success(`تمت إعادة جدولة ${count} عملية للمزامنة`);
+                                            triggerFullSync();
+                                            await loadStats();
+                                        }
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-xs font-bold text-white"
+                                >
+                                    <RotateCw className="w-3.5 h-3.5" />
+                                    إعادة محاولة الكل
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="space-y-2 max-h-64 overflow-y-auto">
+                            {failedMutations.map((mut) => (
+                                <div
+                                    key={mut.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-white dark:bg-gray-900 border border-rose-100 dark:border-rose-900/50 text-xs"
+                                >
+                                    <div className="space-y-0.5 text-right">
+                                        <p className="font-bold text-slate-900 dark:text-white">
+                                            {mut.description || `${mut.method} ${mut.url}`}
+                                        </p>
+                                        <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                                            السبب: {mut.lastError || 'خطأ في التحقق من البيانات'}
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            onClick={async () => {
+                                                await OfflineStorageService.retryFailedGenericMutation(mut.id);
+                                                triggerFullSync();
+                                                await loadStats();
+                                            }}
+                                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                                        >
+                                            إعادة
+                                        </button>
+                                        <button
+                                            onClick={async () => {
+                                                await OfflineStorageService.removeGenericMutation(mut.id);
+                                                await loadStats();
+                                            }}
+                                            className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-gray-800 text-slate-700 dark:text-slate-300 font-bold"
+                                        >
+                                            تجاهل
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
 
                 {/* Local Storage Health Overview */}
                 <div className="bg-white dark:bg-gray-900 border border-slate-200/80 dark:border-gray-800 rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">

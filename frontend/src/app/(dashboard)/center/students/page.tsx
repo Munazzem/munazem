@@ -133,7 +133,6 @@ export default function CenterStudentsPage() {
     const { data: teachers = [] } = useQuery<ICenterTeacher[]>({
         queryKey: ['center', 'teachers'],
         queryFn: () => fetchCenterTeachers({ isActive: true }),
-        enabled: isAddOpen,
         staleTime: 5 * 60 * 1000,
     });
 
@@ -286,9 +285,11 @@ export default function CenterStudentsPage() {
     };
     const gradeCounts: Record<string, number> = summaryResponse?.gradeCounts || {};
 
-    // Global Search State with 350ms debounce
+    // Global Search & Teacher / Type Filter State
     const [globalSearch, setGlobalSearch] = useState('');
     const [debouncedGlobalSearch, setDebouncedGlobalSearch] = useState('');
+    const [selectedTeacherId, setSelectedTeacherId] = useState<string>('ALL');
+    const [studentTypeFilter, setStudentTypeFilter] = useState<'ALL' | 'PACKAGE' | 'PRIVATE' | 'BOTH'>('ALL');
 
     useEffect(() => {
         const handler = setTimeout(() => {
@@ -297,13 +298,25 @@ export default function CenterStudentsPage() {
         return () => clearTimeout(handler);
     }, [globalSearch]);
 
+    const isGlobalFilterActive =
+        debouncedGlobalSearch.length >= 1 || selectedTeacherId !== 'ALL' || studentTypeFilter !== 'ALL';
+
     const { data: globalSearchResults, isLoading: isSearchingGlobal } = useQuery({
-        queryKey: ['center', 'students', 'global-search', debouncedGlobalSearch],
-        queryFn: () => fetchCenterStudents({ search: debouncedGlobalSearch, limit: 25 }),
-        enabled: debouncedGlobalSearch.length >= 1,
+        queryKey: ['center', 'students', 'global-search', debouncedGlobalSearch, selectedTeacherId, studentTypeFilter],
+        queryFn: () =>
+            fetchCenterStudents({
+                search: debouncedGlobalSearch || undefined,
+                centerTeacherId: selectedTeacherId !== 'ALL' ? selectedTeacherId : undefined,
+                studentType: studentTypeFilter !== 'ALL' ? studentTypeFilter : undefined,
+                limit: 100,
+            }),
+        enabled: isGlobalFilterActive,
         staleTime: 30000,
         refetchOnWindowFocus: false,
     });
+
+    const globalTypeCounts = globalSearchResults?.typeCounts ?? summaryResponse?.typeCounts;
+    const selectedTeacherObj = teachers.find((t) => t._id === selectedTeacherId);
 
     const handleOpenAddForStage = (targetGrade: string) => {
         handleOpenAdd();
@@ -816,43 +829,159 @@ export default function CenterStudentsPage() {
                 </div>
             </div>
 
-            {/* ── Global Search ────────────────── */}
-            <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-gray-100 shadow-xs flex items-center justify-between gap-3">
-                <div className="relative flex-1 w-full">
-                    <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-                    <Input
-                        value={globalSearch}
-                        onChange={(e) => setGlobalSearch(e.target.value)}
-                        placeholder="بحث عام في كل المراحل بالاسم، كود الطالب، رقم الهاتف، أو الباركود..."
-                        className="pr-10 pl-9 border-gray-200 rounded-xl text-xs sm:text-sm bg-gray-50/60 focus:bg-white h-10 shadow-2xs"
-                    />
-                    {globalSearch && (
+            {/* ── Global Search + Teacher & Subscription Type Classification ────────────────── */}
+            <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-gray-100 shadow-xs space-y-3">
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
+                    <div className="relative flex-1 w-full">
+                        <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                        <Input
+                            value={globalSearch}
+                            onChange={(e) => setGlobalSearch(e.target.value)}
+                            placeholder="بحث عام في كل المراحل بالاسم، كود الطالب، رقم الهاتف، أو الباركود..."
+                            className="pr-10 pl-9 border-gray-200 rounded-xl text-xs sm:text-sm bg-gray-50/60 focus:bg-white h-10 shadow-2xs"
+                        />
+                        {globalSearch && (
+                            <button
+                                type="button"
+                                onClick={() => setGlobalSearch('')}
+                                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-1 cursor-pointer"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Teacher Filter */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                        <select
+                            value={selectedTeacherId}
+                            onChange={(e) => setSelectedTeacherId(e.target.value)}
+                            aria-label="تصنيف حسب المدرس"
+                            className={`h-10 px-3 rounded-xl border text-xs font-bold transition-all focus:outline-none focus:ring-2 focus:ring-primary/20 min-w-[190px] ${
+                                selectedTeacherId !== 'ALL'
+                                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                    : 'bg-white border-gray-200 text-gray-700'
+                            }`}
+                        >
+                            <option value="ALL">كل المدرسين</option>
+                            {teachers.map((t) => (
+                                <option key={t._id} value={t._id}>
+                                    أ/ {t.name} {t.subject ? `— ${t.subject}` : ''}
+                                </option>
+                            ))}
+                        </select>
+                        {selectedTeacherId !== 'ALL' && (
+                            <button
+                                type="button"
+                                onClick={() => setSelectedTeacherId('ALL')}
+                                title="إلغاء فلتر المدرس"
+                                className="h-10 w-10 flex items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-400 hover:text-red-600 hover:border-red-200 transition-colors"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Subscription Type Filter (باكيدج / برايفت / الاتنين مع بعض) */}
+                    <div className="flex items-center gap-1 bg-gray-100/80 p-1 rounded-xl border border-gray-200/70 flex-wrap shrink-0">
                         <button
                             type="button"
-                            onClick={() => setGlobalSearch('')}
-                            className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-1 cursor-pointer"
+                            onClick={() => setStudentTypeFilter('ALL')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                                studentTypeFilter === 'ALL'
+                                    ? 'bg-white text-gray-900 shadow-xs'
+                                    : 'text-gray-500 hover:text-gray-800'
+                            }`}
                         >
-                            <X className="w-3.5 h-3.5" />
+                            <span>الكل</span>
+                            {globalTypeCounts && (
+                                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/10">
+                                    {globalTypeCounts.total}
+                                </span>
+                            )}
                         </button>
-                    )}
+                        <button
+                            type="button"
+                            onClick={() => setStudentTypeFilter('PACKAGE')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                                studentTypeFilter === 'PACKAGE'
+                                    ? 'bg-blue-600 text-white shadow-xs'
+                                    : 'text-gray-500 hover:text-blue-700'
+                            }`}
+                        >
+                            <span>باكيدج</span>
+                            {globalTypeCounts && (
+                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentTypeFilter === 'PACKAGE' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-700'}`}>
+                                    {globalTypeCounts.package}
+                                </span>
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setStudentTypeFilter('PRIVATE')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                                studentTypeFilter === 'PRIVATE'
+                                    ? 'bg-purple-600 text-white shadow-xs'
+                                    : 'text-gray-500 hover:text-purple-700'
+                            }`}
+                        >
+                            <span>برايفت</span>
+                            {globalTypeCounts && (
+                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentTypeFilter === 'PRIVATE' ? 'bg-white/20 text-white' : 'bg-purple-100 text-purple-700'}`}>
+                                    {globalTypeCounts.private}
+                                </span>
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setStudentTypeFilter('BOTH')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                                studentTypeFilter === 'BOTH'
+                                    ? 'bg-indigo-600 text-white shadow-xs'
+                                    : 'text-gray-500 hover:text-indigo-700'
+                            }`}
+                        >
+                            <span>باكيدج + برايفت</span>
+                            {globalTypeCounts && (
+                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentTypeFilter === 'BOTH' ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-700'}`}>
+                                    {globalTypeCounts.both}
+                                </span>
+                            )}
+                        </button>
+                    </div>
                 </div>
             </div>
 
-            {/* ── Search Results OR Stages Directory ───────────────────────── */}
-            {globalSearch.trim() ? (
+            {/* ── Search / Teacher Filter Results OR Stages Directory ───────────────────────── */}
+            {(globalSearch.trim() || selectedTeacherId !== 'ALL' || studentTypeFilter !== 'ALL') ? (
                 <div className="bg-white rounded-2xl border border-gray-100 shadow-xs p-5 space-y-4">
-                    <div className="flex items-center justify-between">
-                        <h3 className="text-sm font-bold text-gray-800 flex items-center gap-2">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                        <h3 className="text-sm font-bold text-gray-800 flex items-center gap-2 flex-wrap">
                             <Search className="w-4 h-4 text-primary" />
-                            <span>نتائج البحث عن: "{globalSearch.trim()}"</span>
+                            <span>
+                                {selectedTeacherObj
+                                    ? `طلاب أ/ ${selectedTeacherObj.name}${selectedTeacherObj.subject ? ` (${selectedTeacherObj.subject})` : ''}`
+                                    : globalSearch.trim()
+                                        ? `نتائج البحث عن: "${globalSearch.trim()}"`
+                                        : 'نتائج التصنيف'}
+                            </span>
+                            {typeof globalSearchResults?.total === 'number' && (
+                                <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-black">
+                                    {globalSearchResults.total} طالب
+                                </span>
+                            )}
                         </h3>
                         <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => setGlobalSearch('')}
+                            onClick={() => {
+                                setGlobalSearch('');
+                                setSelectedTeacherId('ALL');
+                                setStudentTypeFilter('ALL');
+                            }}
                             className="text-xs text-gray-500 hover:text-gray-900"
                         >
-                            إغلاق البحث
+                            إعادة تعيين الفلاتر
                         </Button>
                     </div>
 

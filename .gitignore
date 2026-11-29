@@ -59,3 +59,24 @@ backend/src/types/card-template.types.ts
 backend/tests/integration/card-template.test.ts
 frontend/src/components/smart-card/CardTemplateModal.tsx
 backend/fix_discount_debts.js
+
+# Private Legal Contracts (never push to GitHub)
+contracts/
+
+# Review Reports & Internal Documents (never push to GitHub)
+*.pdf
+*.xlsx
+*.xls
+*.docx
+*.doc
+*تقرير*
+*تقارير*
+*مراجعة*
+/reports/
+/تقارير/
+/*_report.*
+/*-report.*
+/*_audit.*
+/*-audit.*
+/*Report*.md
+/*Audit*.md

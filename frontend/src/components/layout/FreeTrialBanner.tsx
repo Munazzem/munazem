@@ -12,18 +12,20 @@ export function FreeTrialBanner() {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        if (!user || user.role !== 'teacher') {
+        if (!user || !['teacher', 'centerOwner', 'centerSupervisor'].includes(user.role)) {
             setLoading(false);
             return;
         }
 
         const loadSub = async () => {
             try {
-                // Get teacher ID (handles both when user is teacher or assistant)
-                const teacherId = user.role === 'teacher' ? user.id : user.teacherId;
-                if (!teacherId) return;
+                // Get tenant owner ID (teacher, centerOwner, or centerSupervisor's owner)
+                const ownerId = (user.role === 'teacher' || user.role === 'centerOwner')
+                    ? user.id
+                    : user.teacherId;
+                if (!ownerId) return;
 
-                const subscriptions = await fetchTeacherSubscriptions(teacherId);
+                const subscriptions = await fetchTeacherSubscriptions(ownerId);
                 const activeTrial = subscriptions.find(sub => 
                     sub.isFreeTrial && 
                     sub.status === 'ACTIVE' && 

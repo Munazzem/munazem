@@ -4,7 +4,7 @@ import { GradeLevel } from '../../common/enums/enum.service.js';
 
 /**
  * CenterPackage — A bundle of teachers/subjects at a single monthly price.
- * One package per grade level per center.
+ * Multiple packages per grade level per center are allowed (e.g., العلمي / الأدبي / باقات مختلفة).
  */
 const centerPackageSchema = new Schema<ICenterPackageDocument>({
     centerId: {
@@ -52,8 +52,8 @@ const centerPackageSchema = new Schema<ICenterPackageDocument>({
     isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 
-// Unique: one package per grade level per center
-centerPackageSchema.index({ centerId: 1, gradeLevel: 1 }, { unique: true });
+// Non-unique index for fast lookup by center and grade level (multiple packages per grade allowed)
+centerPackageSchema.index({ centerId: 1, gradeLevel: 1 });
 
 export const CenterPackageModel: Model<ICenterPackageDocument> =
     mongoose.models.CenterPackage || mongoose.model<ICenterPackageDocument>('CenterPackage', centerPackageSchema);
