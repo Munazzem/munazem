@@ -2,11 +2,17 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Camera, CameraOff, Search, UserCheck, Loader2, QrCode, Volume2, VolumeX, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import { Html5Qrcode } from 'html5-qrcode';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { soundEffects } from '@/lib/utils/sound';
+import {
+    SUPPORTED_BARCODE_FORMATS,
+    checkCameraSupport,
+    getCameraErrorMessage,
+    startHtml5QrcodeSafely,
+} from '@/lib/utils/camera';
 
 export interface ScanFeedback {
     studentName: string;
@@ -46,45 +52,54 @@ export function QRScannerPanel({
 
     const stopCamera = useCallback(async () => {
         if (scannerRef.current) {
+            const current = scannerRef.current;
+            scannerRef.current = null;
             try {
-                await scannerRef.current.stop();
-                scannerRef.current.clear();
+                await current.stop();
             } catch {
                 /* ignore */
             }
-            scannerRef.current = null;
+            try {
+                current.clear();
+            } catch {
+                /* ignore */
+            }
+        }
+        const el = typeof document !== 'undefined' ? document.getElementById(SCANNER_ID) : null;
+        if (el) {
+            el.style.minHeight = '';
+            el.style.height = '';
         }
         setIsCameraActive(false);
         setLastScanned(null);
         lastScannedRef.current = null;
-    }, []);
+    }, [SCANNER_ID]);
 
     const startCamera = useCallback(async () => {
         if (scannerRef.current || isCameraLoading) return;
+
+        const support = checkCameraSupport();
+        if (!support.supported) {
+            setCameraError(support.reason || 'الكاميرا غير مدعومة على هذا المتصفح.');
+            return;
+        }
+
         setIsCameraLoading(true);
         setCameraError(null);
         soundEffects.resume();
 
-        // 1. Activate camera view FIRST so DOM has computed aspect ratio & dimensions on iOS Safari
+        // Synchronously give the container non-zero height before Html5Qrcode reads clientWidth/Height.
+        // Avoid setTimeout here so iOS Safari preserves the user-gesture chain for getUserMedia & video.play().
+        const el = typeof document !== 'undefined' ? document.getElementById(SCANNER_ID) : null;
+        if (el) {
+            el.style.minHeight = '260px';
+            el.style.height = 'auto';
+        }
         setIsCameraActive(true);
-
-        // 2. Wait a tick for React commit and Safari layout calculation
-        await new Promise((r) => setTimeout(r, 80));
 
         try {
             const scanner = new Html5Qrcode(SCANNER_ID, {
-                formatsToSupport: [
-                    Html5QrcodeSupportedFormats.QR_CODE,
-                    Html5QrcodeSupportedFormats.CODE_39,
-                    Html5QrcodeSupportedFormats.CODE_128,
-                    Html5QrcodeSupportedFormats.EAN_13,
-                    Html5QrcodeSupportedFormats.EAN_8,
-                    Html5QrcodeSupportedFormats.UPC_A,
-                    Html5QrcodeSupportedFormats.UPC_E,
-                    Html5QrcodeSupportedFormats.CODE_93,
-                    Html5QrcodeSupportedFormats.CODABAR,
-                    Html5QrcodeSupportedFormats.ITF,
-                ],
+                formatsToSupport: SUPPORTED_BARCODE_FORMATS,
                 experimentalFeatures: {
                     useBarCodeDetectorIfSupported: true,
                 },
@@ -92,17 +107,8 @@ export function QRScannerPanel({
             });
             scannerRef.current = scanner;
 
-            await scanner.start(
-                { facingMode: 'environment' },
-                {
-                    fps: 25,
-                    videoConstraints: {
-                        facingMode: { ideal: 'environment' },
-                        width:  { ideal: 1920, min: 640 },
-                        height: { ideal: 1080, min: 480 },
-                        focusMode: { ideal: 'continuous' } as any,
-                    },
-                } as any,
+            await startHtml5QrcodeSafely(
+                scanner,
                 async (decodedText: string) => {
                     const cleanCode = (decodedText || '').replace(/^\*+|\*+$/g, '').trim();
                     if (!cleanCode) return;
@@ -125,15 +131,11 @@ export function QRScannerPanel({
                         setIsProcessing(false);
                     }
                 },
-                () => {}
+                15
             );
-        } catch (err: any) {
+        } catch (err: unknown) {
             await stopCamera();
-            const msg =
-                err?.message?.includes('Permission')
-                    ? 'لم يتم منح صلاحية الكاميرا. برجاء السماح للمتصفح بالوصول إلى الكاميرا.'
-                    : 'تعذر تشغيل الكاميرا — تأكد من منح الإذن ووجود كاميرا متصلة.';
-            setCameraError(msg);
+            setCameraError(getCameraErrorMessage(err));
         } finally {
             setIsCameraLoading(false);
         }

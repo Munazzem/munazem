@@ -78,8 +78,41 @@ class StudentController {
         try {
             const user = (req as any).user;
             const teacherId = StudentController.extractTeacherId(user);
-            await StudentService.deleteStudent(req.params.id as string, teacherId);
-            return SuccessResponse({ res, message: 'تم مسح الطالب بنجاح' });
+            await StudentService.deleteStudent(req.params.id as string, teacherId, user.userId);
+            return SuccessResponse({ res, message: 'تم نقل الطالب إلى سلة المحذوفات بنجاح' });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    static async getDeletedStudents(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            const teacherId = StudentController.extractTeacherId(user);
+            const result = await StudentService.getDeletedStudents(teacherId, req.query);
+            return SuccessResponse({ res, message: 'تم جلب الطلاب المحذوفين بنجاح', data: result });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    static async restoreStudent(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            const teacherId = StudentController.extractTeacherId(user);
+            const restored = await StudentService.restoreStudent(req.params.id as string, teacherId, user.userId);
+            return SuccessResponse({ res, message: 'تم استرجاع الطالب بنجاح', data: restored });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    static async permanentDeleteStudent(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = (req as any).user;
+            const teacherId = StudentController.extractTeacherId(user);
+            await StudentService.permanentDeleteStudent(req.params.id as string, teacherId, user.userId);
+            return SuccessResponse({ res, message: 'تم حذف الطالب نهائياً بنجاح' });
         } catch (error) {
             next(error);
         }
@@ -121,10 +154,13 @@ router.use(authenticate);
 router.post('/check-duplicate', authorizeRoles(UserRole.assistant, UserRole.teacher), validate(checkDuplicateStudentSchema), StudentController.checkDuplicate);
 router.post('/', authorizeRoles(UserRole.assistant, UserRole.teacher), validate(createStudentSchema), StudentController.createStudent);
 router.post('/bulk', authorizeRoles(UserRole.assistant, UserRole.teacher), validate(bulkCreateStudentsSchema), StudentController.bulkCreateStudents);
+router.post('/:id/restore', authorizeRoles(UserRole.assistant, UserRole.teacher), StudentController.restoreStudent);
 router.put('/:id', authorizeRoles(UserRole.assistant, UserRole.teacher), validate(updateStudentSchema), StudentController.updateStudent);
+router.delete('/:id/permanent', authorizeRoles(UserRole.assistant, UserRole.teacher), StudentController.permanentDeleteStudent);
 router.delete('/:id', authorizeRoles(UserRole.assistant, UserRole.teacher), StudentController.deleteStudent);
 
 router.get('/', authorizeRoles(UserRole.teacher, UserRole.assistant), StudentController.getStudents);
+router.get('/deleted', authorizeRoles(UserRole.teacher, UserRole.assistant), StudentController.getDeletedStudents);
 router.get('/group/:groupId/cards', authorizeRoles(UserRole.teacher, UserRole.assistant), StudentController.printGroupCards);
 router.get('/:id', authorizeRoles(UserRole.teacher, UserRole.assistant), StudentController.getStudentById);
 

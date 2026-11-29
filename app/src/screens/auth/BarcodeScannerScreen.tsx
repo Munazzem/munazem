@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
   Dimensions,
+  Platform,
+  Linking,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
@@ -30,13 +32,56 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [webPermissionGranted, setWebPermissionGranted] = useState(false);
+  const hasAutoRequestedRef = useRef(false);
   const setSession = useAuthStore((state) => state.setSession);
 
+  const isWeb = Platform.OS === 'web';
+  const webCameraUnsupportedReason = (() => {
+    if (!isWeb || typeof window === 'undefined') return null;
+    if (!window.isSecureContext) {
+      return 'تشغيل الكاميرا على الآيفون يتطلب اتصال آمن (HTTPS).';
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return 'المتصفح الحالي لا يدعم الكاميرا. برجاء فتح التطبيق في متصفح Safari مباشرة (وليس من داخل واتساب أو فيسبوك).';
+    }
+    return null;
+  })();
+
   useEffect(() => {
-    if (!permission?.granted) {
+    // On iOS Safari / Web, getUserMedia MUST be triggered by a direct user tap (not useEffect).
+    // On native iOS/Android, auto-request only once when the OS still allows prompting.
+    if (isWeb) return;
+    if (permission && !permission.granted && permission.canAskAgain && !hasAutoRequestedRef.current) {
+      hasAutoRequestedRef.current = true;
       requestPermission();
     }
-  }, [permission]);
+  }, [isWeb, permission, requestPermission]);
+
+  const handleRequestPermissionPress = async () => {
+    setCameraError(null);
+    if (!isWeb && permission && !permission.canAskAgain) {
+      await Linking.openSettings();
+      return;
+    }
+    try {
+      const result = await requestPermission();
+      if (isWeb) {
+        if (result?.granted) {
+          setWebPermissionGranted(true);
+        } else {
+          setCameraError(
+            'لم يتم منح إذن الكاميرا. على الآيفون تأكد من تفعيل الكاميرا من: الإعدادات > Safari > الكاميرا، ثم أعد المحاولة.'
+          );
+        }
+      }
+    } catch {
+      setCameraError(
+        'تعذر طلب إذن الكاميرا. تأكد من السماح للكاميرا من إعدادات المتصفح أو الجهاز.'
+      );
+    }
+  };
 
   const handleBarcodeScanned = async ({ data }: { data: string }) => {
     if (scanned || loading) return;
@@ -86,7 +131,32 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
     }
   };
 
-  if (!permission) {
+  if (webCameraUnsupportedReason) {
+    return (
+      <SafeAreaView style={styles.centerContainer}>
+        <View style={styles.permissionBox}>
+          <QrCode size={56} color={colors.primary} />
+          <Text style={styles.permissionTitle}>الكاميرا غير متاحة هنا</Text>
+          <Text style={styles.permissionSubtitle}>{webCameraUnsupportedReason}</Text>
+          <Button
+            title="إدخال الكود يدوياً"
+            onPress={() => navigation.navigate('ManualBarcode', { parentPhone })}
+            variant="primary"
+            size="md"
+            style={styles.permButton}
+          />
+          <Button
+            title="رجوع"
+            onPress={() => navigation.goBack()}
+            variant="outline"
+            size="md"
+          />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (!isWeb && !permission) {
     return (
       <SafeAreaView style={styles.centerContainer}>
         <Text style={styles.infoText}>جاري التحقق من إذن الكاميرا...</Text>
@@ -94,18 +164,35 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
     );
   }
 
-  if (!permission.granted) {
+  const isGranted = isWeb ? Boolean(permission?.granted || webPermissionGranted) : Boolean(permission?.granted);
+  const needsSettingsRedirect = !isWeb && permission !== null && !permission.granted && !permission.canAskAgain;
+
+  if (!isGranted || cameraError) {
     return (
       <SafeAreaView style={styles.centerContainer}>
         <View style={styles.permissionBox}>
           <QrCode size={56} color={colors.primary} />
-          <Text style={styles.permissionTitle}>نحتاج إذن الكاميرا</Text>
+          <Text style={styles.permissionTitle}>
+            {cameraError ? 'تعذر تشغيل الكاميرا' : 'نحتاج إذن الكاميرا'}
+          </Text>
           <Text style={styles.permissionSubtitle}>
-            يرجى السماح للتطبيق باستخدام الكاميرا لمسح كارت الطالب الذكي وتسجيل الحضور
+            {cameraError
+              ? cameraError
+              : needsSettingsRedirect
+                ? 'تم رفض إذن الكاميرا سابقاً. يرجى تفعيل صلاحية الكاميرا للتطبيق من إعدادات الآيفون ثم العودة.'
+                : 'يرجى السماح للتطبيق باستخدام الكاميرا لمسح كارت الطالب الذكي وتسجيل الدخول'}
           </Text>
           <Button
-            title="منح الإذن"
-            onPress={requestPermission}
+            title={
+              needsSettingsRedirect
+                ? 'فتح إعدادات الجهاز'
+                : cameraError
+                  ? 'إعادة المحاولة'
+                  : isWeb
+                    ? 'تشغيل الكاميرا'
+                    : 'منح الإذن'
+            }
+            onPress={handleRequestPermissionPress}
             variant="primary"
             size="md"
             style={styles.permButton}
@@ -127,8 +214,14 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
         style={StyleSheet.absoluteFillObject}
         facing="back"
         onBarcodeScanned={scanned ? undefined : handleBarcodeScanned}
+        onMountError={() => {
+          setWebPermissionGranted(false);
+          setCameraError(
+            'تعذر فتح الكاميرا على هذا الجهاز. تأكد من منح إذن الكاميرا وعدم استخدامها في تطبيق آخر.'
+          );
+        }}
         barcodeScannerSettings={{
-          barcodeTypes: ['qr', 'code128', 'ean13'],
+          barcodeTypes: ['qr', 'code128', 'ean13', 'code39'],
         }}
       />
 

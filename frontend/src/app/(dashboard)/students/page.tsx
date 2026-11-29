@@ -38,6 +38,7 @@ import { AddStudentModal } from '@/components/students/AddStudentModal';
 import { BulkAddStudentsModal } from '@/components/students/BulkAddStudentsModal';
 import { ImportExcelModal } from '@/components/students/ImportExcelModal';
 import { EditStudentModal } from '@/components/students/EditStudentModal';
+import { DeletedStudentsModal } from '@/components/students/DeletedStudentsModal';
 import { GroupAccordionView } from '@/components/students/GroupAccordionView';
 import { StudentsList } from '@/components/students/StudentsList';
 import { toast } from 'sonner';
@@ -99,6 +100,7 @@ function StudentsPageContent() {
     const [sheetLoading, setSheetLoading] = useState(false);
     const [showUnpaidOnly, setShowUnpaidOnly] = useState(false);
     const [showImportExcel, setShowImportExcel] = useState(false);
+    const [showDeletedModal, setShowDeletedModal] = useState(false);
 
     const handleToggleSelect = (id: string) => {
         setSelectedIds((prev) => {
@@ -227,11 +229,13 @@ function StudentsPageContent() {
         onSuccess: (res: any) => {
             const isOffline = typeof window !== 'undefined' && !navigator.onLine;
             if (isOffline) {
-                toast.warning('تم جدولة حذف الطالب: سيتم الحذف نهائياً من السيرفر فور استعادة الاتصال');
+                toast.warning('تم جدولة حذف الطالب: سيتم نقله لسلة المحذوفات فور استعادة الاتصال');
             } else {
-                toast.success(res?.message || 'تم حذف الطالب بنجاح');
+                toast.success(res?.message || 'تم نقل الطالب إلى سلة المحذوفات بنجاح');
             }
             queryClient.invalidateQueries({ queryKey: QK.students.all });
+            queryClient.invalidateQueries({ queryKey: ['students', 'deleted'] });
+            queryClient.invalidateQueries({ queryKey: QK.groups.all });
         },
         onError: (error: { response?: { data?: { message?: string } } } | Error) => {
             const err = error as { response?: { data?: { message?: string } } };
@@ -315,6 +319,14 @@ function StudentsPageContent() {
                                 طباعة كشف الحضور
                             </Button>
                         )}
+                        <Button
+                            variant="outline"
+                            onClick={() => setShowDeletedModal(true)}
+                            className="gap-2 border-red-200 text-red-600 hover:bg-red-50"
+                        >
+                            <Trash2 className="h-4 w-4" />
+                            <span className="hidden sm:inline">سلة المحذوفات</span>
+                        </Button>
                         <Button
                             variant="outline"
                             onClick={() => setShowImportExcel(true)}
@@ -469,13 +481,14 @@ function StudentsPageContent() {
 
             <EditStudentModal open={isEditModalOpen} onOpenChange={setIsEditModalOpen} student={selectedStudent} />
             <ImportExcelModal open={showImportExcel} onOpenChange={setShowImportExcel} />
+            <DeletedStudentsModal open={showDeletedModal} onOpenChange={setShowDeletedModal} canWrite={canWrite} />
 
             <ConfirmDialog
                 open={confirmDeleteOpen}
                 onOpenChange={setConfirmDeleteOpen}
                 title={`حذف "${pendingDeleteStudent?.name}"؟`}
-                description="سيتم حذف الطالب نهائياً ولا يمكن التراجع عن هذا الإجراء."
-                confirmLabel="حذف"
+                description="سيتم نقل الطالب إلى سلة المحذوفات ويمكنك استرجاعه لاحقاً بكامل بياناته وسجلات حضوره."
+                confirmLabel="نقل للسلة"
                 variant="danger"
                 onConfirm={() => {
                     if (pendingDeleteStudent) deleteMutation.mutate(pendingDeleteStudent.id);

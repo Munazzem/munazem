@@ -28,6 +28,7 @@ export interface Student {
         status: string;
     }[];
     manualRecordsCount?: number;
+    deletedAt?: string | null;
     createdAt?: string;
     updatedAt?: string;
 }

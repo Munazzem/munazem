@@ -66,7 +66,16 @@ import { QK } from '@/lib/query-keys';
 export default function StudentProfilePage() {
     const params = useParams();
     const router = useRouter();
-    const studentId = params.studentId as string;
+    const rawStudentId = params.studentId as string;
+    const studentId = (() => {
+        if (rawStudentId && rawStudentId !== '__offline_id__') return rawStudentId;
+        if (typeof window !== 'undefined') {
+            const m = window.location.pathname.match(/^\/students\/([^/]+)/);
+            if (m && m[1] && m[1] !== '__offline_id__') return decodeURIComponent(m[1]);
+        }
+        return rawStudentId || '';
+    })();
+    const isValidStudentId = Boolean(studentId && studentId !== '__offline_id__');
 
     const [activeTab, setActiveTab] = useState<string>('profile');
     const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -83,7 +92,7 @@ export default function StudentProfilePage() {
     const { data: report, isLoading: reportLoading } = useQuery({
         queryKey: QK.students.report(studentId),
         queryFn: () => fetchStudentReport(studentId),
-        enabled: !!studentId,
+        enabled: isValidStudentId,
         staleTime: 0,
         refetchOnMount: 'always',
     });
@@ -92,7 +101,7 @@ export default function StudentProfilePage() {
     const { data, isLoading: studentLoading } = useQuery({
         queryKey: QK.students.detail(studentId),
         queryFn: () => fetchStudentById(studentId),
-        enabled: !!studentId,
+        enabled: isValidStudentId,
         staleTime: 0,
         refetchOnMount: 'always',
     });
