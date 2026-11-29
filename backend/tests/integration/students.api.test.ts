@@ -307,8 +307,8 @@ describe('Students API', () => {
         });
     });
 
-    describe('DELETE /students/:id', () => {
-        it('يحذف الطالب بنجاح ويرجع 200', async () => {
+    describe('DELETE /students/:id (Soft Delete) & Restore & Permanent Delete', () => {
+        it('ينقل الطالب إلى سلة المحذوفات (Soft Delete) ويخفيه من القوائم العادية دون مسح بياناته', async () => {
             await seedTeacher();
             const group = await seedGroup();
             const student = await seedStudent(group._id as any);
@@ -318,6 +318,86 @@ describe('Students API', () => {
                 .set('Authorization', bearerHeader(makeTeacherToken()));
 
             expect(res.status).toBe(200);
+
+            // Student should not appear in normal GET /students
+            const listRes = await app
+                .get('/students')
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+            expect(listRes.status).toBe(200);
+            expect(listRes.body.data.data.find((s: any) => s._id === String(student._id))).toBeUndefined();
+
+            // Student should return 404 on GET /students/:id
+            const getRes = await app
+                .get(`/students/${student._id}`)
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+            expect(getRes.status).toBe(404);
+
+            // Student should appear in GET /students/deleted
+            const deletedRes = await app
+                .get('/students/deleted')
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+            expect(deletedRes.status).toBe(200);
+            expect(deletedRes.body.data.data).toHaveLength(1);
+            expect(deletedRes.body.data.data[0]._id).toBe(String(student._id));
+            expect(deletedRes.body.data.data[0].deletedAt).toBeTruthy();
+        });
+
+        it('يسترجع الطالب من سلة المحذوفات بنجاح عبر POST /students/:id/restore', async () => {
+            await seedTeacher();
+            const group = await seedGroup();
+            const student = await seedStudent(group._id as any);
+
+            await app
+                .delete(`/students/${student._id}`)
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+
+            const restoreRes = await app
+                .post(`/students/${student._id}/restore`)
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+
+            expect(restoreRes.status).toBe(200);
+            expect(restoreRes.body.data._id).toBe(String(student._id));
+            expect(restoreRes.body.data.isActive).toBe(true);
+            expect(restoreRes.body.data.deletedAt).toBeNull();
+
+            // Student is back in normal GET /students/:id
+            const getRes = await app
+                .get(`/students/${student._id}`)
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+            expect(getRes.status).toBe(200);
+
+            // Trash is now empty
+            const deletedRes = await app
+                .get('/students/deleted')
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+            expect(deletedRes.body.data.data).toHaveLength(0);
+        });
+
+        it('يحذف الطالب نهائياً من سلة المحذوفات عبر DELETE /students/:id/permanent ويرفض الحذف النهائي لطالب نشط', async () => {
+            await seedTeacher();
+            const group = await seedGroup();
+            const student = await seedStudent(group._id as any);
+
+            // Permanent delete on an active (non-trashed) student should fail with 404
+            const prematureRes = await app
+                .delete(`/students/${student._id}/permanent`)
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+            expect(prematureRes.status).toBe(404);
+
+            // Soft delete first
+            await app
+                .delete(`/students/${student._id}`)
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+
+            // Permanent delete succeeds
+            const permRes = await app
+                .delete(`/students/${student._id}/permanent`)
+                .set('Authorization', bearerHeader(makeTeacherToken()));
+            expect(permRes.status).toBe(200);
+
+            // Trash is empty and document is gone from DB
+            const rawDoc = await StudentModel.findOne({ _id: student._id }).setOptions({ includeDeleted: true }).lean();
+            expect(rawDoc).toBeNull();
         });
     });
 
