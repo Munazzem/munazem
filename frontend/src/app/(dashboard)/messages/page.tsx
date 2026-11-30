@@ -122,14 +122,14 @@ function TeacherMessagesContent() {
   });
   const groups: Group[] = groupsData?.data || [];
 
-  // Fetch messages history
+  // Fetch parent messages history (isolated to PARENTS audience)
   const {
     data: messagesData,
     isLoading: isLoadingMessages,
     isFetching: isFetchingMessages,
   } = useQuery({
-    queryKey: QK.teacherMessages.list({ page, limit }),
-    queryFn: () => fetchTeacherMessages({ page, limit }),
+    queryKey: QK.teacherMessages.list({ page, limit, audience: 'PARENTS' }),
+    queryFn: () => fetchTeacherMessages({ page, limit, audience: 'PARENTS' }),
     refetchInterval: (query: any) => {
       const list = query.state.data?.messages || query.state.data?.data;
       return Array.isArray(list) && list.some((m: any) => m.status === 'SENDING') ? 3000 : false;

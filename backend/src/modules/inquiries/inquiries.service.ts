@@ -36,6 +36,7 @@ export interface GetParentInquiriesQuery {
 export interface GetStaffInquiriesQuery {
   box?: 'assistant' | 'teacher' | 'all' | undefined;
   state?: 'open' | 'replied' | 'cancelled' | 'all' | undefined;
+  senderRole?: 'PARENT' | 'STUDENT' | undefined;
   category?: InquiryCategory | undefined;
   studentId?: string | undefined;
   page?: number | undefined;
@@ -390,6 +391,12 @@ export class InquiriesService {
       filter.category = query.category;
     }
 
+    if (query.senderRole === 'STUDENT') {
+      filter.senderRole = 'STUDENT';
+    } else if (query.senderRole === 'PARENT') {
+      filter.$or = [{ senderRole: 'PARENT' }, { senderRole: { $exists: false } }];
+    }
+
     if (query.studentId) {
       filter.studentId = new mongoose.Types.ObjectId(query.studentId);
     }
@@ -417,19 +424,41 @@ export class InquiriesService {
   }
 
   // ── 7. Staff: Covered Counts for Sidebar & Tabs ───────────────────────────
-  static async getStaffInquiryCounts(tenantId: string) {
+  static async getStaffInquiryCounts(
+    tenantId: string,
+    senderRole?: 'PARENT' | 'STUDENT'
+  ) {
     const teacherObjId = new mongoose.Types.ObjectId(tenantId);
 
-    const [assistantOpen, escalatedOpen] = await Promise.all([
+    const roleFilter: Record<string, any> =
+      senderRole === 'STUDENT'
+        ? { senderRole: 'STUDENT' }
+        : senderRole === 'PARENT'
+          ? { $or: [{ senderRole: 'PARENT' }, { senderRole: { $exists: false } }] }
+          : {};
+
+    const [assistantOpen, escalatedOpen, parentOpen, studentOpen] = await Promise.all([
       ParentInquiryModel.countDocuments({
         teacherId: teacherObjId,
         isOpen: true,
         assignedTo: 'ASSISTANT',
+        ...roleFilter,
       }),
       ParentInquiryModel.countDocuments({
         teacherId: teacherObjId,
         isOpen: true,
         assignedTo: 'TEACHER',
+        ...roleFilter,
+      }),
+      ParentInquiryModel.countDocuments({
+        teacherId: teacherObjId,
+        isOpen: true,
+        $or: [{ senderRole: 'PARENT' }, { senderRole: { $exists: false } }],
+      }),
+      ParentInquiryModel.countDocuments({
+        teacherId: teacherObjId,
+        isOpen: true,
+        senderRole: 'STUDENT',
       }),
     ]);
 
@@ -437,6 +466,117 @@ export class InquiriesService {
       assistantOpen,
       escalatedOpen,
       totalOpen: assistantOpen + escalatedOpen,
+      parentOpen,
+      studentOpen,
+    };
+  }
+
+  /**
+   * Student: Create an inquiry (strictly tagged senderRole: 'STUDENT')
+   */
+  static async createStudentInquiry(
+    studentIds: string[],
+    input: { studentId: string; category?: InquiryCategory; body: string; clientRequestId: string }
+  ) {
+    if (!studentIds.includes(input.studentId)) {
+      throw ForbiddenException({ message: 'غير مصرح لك بإرسال استفسار باسم هذا الطالب' });
+    }
+
+    const trimmedBody = (input.body || '').trim();
+    if (!trimmedBody) {
+      throw ConflictException({ message: 'يرجى كتابة نص الاستفسار' });
+    }
+
+    // Students cannot submit FINANCIAL inquiries
+    const safeCategory: InquiryCategory =
+      input.category && input.category !== 'FINANCIAL' ? input.category : 'GENERAL';
+
+    const student = await StudentModel.findById(input.studentId).lean();
+    if (!student || student.isActive === false) {
+      throw NotFoundException({ message: 'الطالب غير موجود' });
+    }
+
+    const existing = await ParentInquiryModel.findOne({
+      studentId: student._id,
+      senderRole: 'STUDENT',
+      clientRequestId: input.clientRequestId.trim(),
+    }).lean();
+    if (existing) return existing;
+
+    const openStudentInquiry = await ParentInquiryModel.exists({
+      studentId: student._id,
+      senderRole: 'STUDENT',
+      isOpen: true,
+    });
+    if (openStudentInquiry) {
+      throw ConflictException({
+        message: 'لديك استفسار مفتوح بالفعل مع هذا المعلم، يرجى انتظار الرد أولاً',
+      });
+    }
+
+    const group = student.groupId
+      ? await GroupModel.findById(student.groupId).select('name').lean()
+      : null;
+
+    return ParentInquiryModel.create({
+      senderRole: 'STUDENT',
+      parentId: null,
+      studentId: student._id,
+      teacherId: student.teacherId,
+      groupId: student.groupId || null,
+      studentName: student.studentName || '',
+      groupName: group?.name || '',
+      category: safeCategory,
+      body: trimmedBody,
+      status: 'PENDING',
+      isOpen: true,
+      assignedTo: 'ASSISTANT',
+      clientRequestId: input.clientRequestId.trim(),
+    });
+  }
+
+  /**
+   * Student: List own inquiries (senderRole: 'STUDENT')
+   */
+  static async getStudentInquiries(
+    studentIds: string[],
+    query: { studentId?: string; page?: number; limit?: number }
+  ) {
+    const validIds = (query.studentId && studentIds.includes(query.studentId)
+      ? [query.studentId]
+      : studentIds
+    )
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+
+    if (validIds.length === 0) {
+      return { inquiries: [], total: 0, page: 1, limit: 20, totalPages: 0 };
+    }
+
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const filter = {
+      studentId: { $in: validIds },
+      senderRole: 'STUDENT',
+    };
+
+    const [inquiries, total] = await Promise.all([
+      ParentInquiryModel.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      ParentInquiryModel.countDocuments(filter),
+    ]);
+
+    return {
+      inquiries,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
     };
   }
 

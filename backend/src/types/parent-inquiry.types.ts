@@ -2,6 +2,7 @@ import { Document, Types } from 'mongoose';
 
 export type InquiryStatus = 'PENDING' | 'ESCALATED' | 'REPLIED' | 'CANCELLED';
 export type InquiryAssignee = 'ASSISTANT' | 'TEACHER';
+export type InquirySenderRole = 'PARENT' | 'STUDENT';
 export type InquiryCategory =
   | 'ABSENCE_EXCUSE'
   | 'FINANCIAL'
@@ -48,7 +49,8 @@ export interface IInquiryReply {
 }
 
 export interface IParentInquiry {
-  parentId: Types.ObjectId;
+  senderRole?: InquirySenderRole | undefined;
+  parentId?: Types.ObjectId | null | undefined;
   studentId: Types.ObjectId;
   teacherId: Types.ObjectId;
   groupId?: Types.ObjectId | null | undefined;

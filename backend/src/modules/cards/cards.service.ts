@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { CardModel }    from '../../database/models/card.model.js';
+import { StudentAuthService } from '../student-app/student-auth.service.js';
 import { StudentModel } from '../../database/models/student.model.js';
 import { GroupModel }   from '../../database/models/group.model.js';
 import { AttendanceSnapshotModel } from '../../database/models/attendance-snapshot.model.js';
@@ -294,6 +295,9 @@ export class CardsService {
         ).lean();
 
         await cache.del(CacheKeys.card(cardNumber));
+        if (card.studentId) {
+            StudentAuthService.revokeDevicesForStudent(card.studentId.toString(), 'CARD_DISABLED').catch(() => {});
+        }
         return updated;
     }
 
@@ -316,6 +320,9 @@ export class CardsService {
         ).lean();
 
         await cache.del(CacheKeys.card(cardNumber));
+        if (card.studentId) {
+            StudentAuthService.revokeDevicesForStudent(card.studentId.toString(), 'CARD_DISABLED').catch(() => {});
+        }
         return updated;
     }
 
@@ -352,6 +359,10 @@ export class CardsService {
             cache.del(CacheKeys.card(oldCardNumber)),
             cache.del(CacheKeys.card(newCardNumber)),
         ]);
+
+        if (studentId) {
+            StudentAuthService.revokeDevicesForStudent(studentId.toString(), 'CARD_REPLACED').catch(() => {});
+        }
 
         return { message: `تم نقل الكارت من ${oldCardNumber} إلى ${newCardNumber} بنجاح` };
     }

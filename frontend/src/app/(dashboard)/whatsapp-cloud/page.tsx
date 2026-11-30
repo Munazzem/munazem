@@ -1,7 +1,9 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/lib/store/auth.store';
 import {
     Cloud,
     Lock,
@@ -26,6 +28,8 @@ import {
 
 export default function TeacherWhatsAppCloudPage() {
     const queryClient = useQueryClient();
+    const router = useRouter();
+    const user = useAuthStore((s) => s.user);
 
     const [phoneNumberId, setPhoneNumberId] = useState('');
     const [wabaId, setWabaId] = useState('');
@@ -37,9 +41,16 @@ export default function TeacherWhatsAppCloudPage() {
     const [testLang, setTestLang] = useState('en_US');
 
     const { data: config, isLoading } = useQuery({
-        queryKey: ['teacher-wa-cloud-config'],
+        queryKey: ['teacher-wa-cloud-config', user?.id],
         queryFn: fetchTeacherCloudConfig,
+        enabled: Boolean(user?.id),
     });
+
+    useEffect(() => {
+        if (!isLoading && config && !config.enabledByAdmin) {
+            router.replace('/dashboard');
+        }
+    }, [isLoading, config, router]);
 
     useEffect(() => {
         if (config) {
@@ -109,24 +120,9 @@ export default function TeacherWhatsAppCloudPage() {
         );
     }
 
-    // Locked screen when Super Admin has NOT enabled official Cloud API for this teacher
+    // Hide page completely if Super Admin has NOT enabled official Cloud API for this teacher
     if (!config?.enabledByAdmin) {
-        return (
-            <div className="p-4 sm:p-6 max-w-3xl mx-auto" dir="rtl">
-                <div className="bg-white rounded-3xl border border-slate-100 shadow-xs p-8 text-center space-y-4">
-                    <div className="w-16 h-16 rounded-3xl bg-slate-50 border border-slate-200 text-slate-400 flex items-center justify-center mx-auto">
-                        <Lock className="w-8 h-8" />
-                    </div>
-                    <h1 className="text-xl font-black text-slate-900">
-                        WhatsApp Business Cloud API (الرسمي)
-                    </h1>
-                    <p className="text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
-                        هذه الميزة تتيح لك ربط رقم واتساب الرسمي من ميتا مباشرة بدون مسح QR وبثبات كامل بدون حظر.
-                        الميزة غير مفعّلة لحسابك حالياً — يرجى التواصل مع إدارة المنصة لتفعيلها.
-                    </p>
-                </div>
-            </div>
-        );
+        return null;
     }
 
     return (

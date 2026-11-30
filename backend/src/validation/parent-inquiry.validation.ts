@@ -69,6 +69,7 @@ export const getStaffInquiriesSchema = z.object({
   query: z.object({
     box: z.enum(['assistant', 'teacher', 'all']).optional().default('all'),
     state: z.enum(['open', 'replied', 'cancelled', 'all']).optional().default('open'),
+    senderRole: z.enum(['PARENT', 'STUDENT']).optional(),
     category: inquiryCategorySchema.optional(),
     studentId: objectIdSchema.optional(),
     page: z.coerce.number().int().min(1).optional().default(1),

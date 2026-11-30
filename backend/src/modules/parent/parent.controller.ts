@@ -7,8 +7,8 @@ import { ParentAppService } from './parent-app.service.js';
 import { InquiriesService } from '../inquiries/inquiries.service.js';
 import { CardsService } from '../cards/cards.service.js';
 import { SuccessResponse } from '../../common/utils/response/success.responce.js';
-import { authenticateParent } from '../../middlewares/parent-auth.middleware.js';
-import type { AuthenticatedParentRequest } from '../../middlewares/parent-auth.middleware.js';
+import { authenticateParent, authenticateAppUser } from '../../middlewares/parent-auth.middleware.js';
+import type { AuthenticatedParentRequest, AuthenticatedAppUserRequest } from '../../middlewares/parent-auth.middleware.js';
 import { parentLoginRateLimiters } from '../../middlewares/rate-limit.middleware.js';
 import { validate } from '../../middlewares/validate.middleware.js';
 import {
@@ -257,20 +257,21 @@ parentRouter.delete(
   }
 );
 
-// GET /parent/home — Family Overview & Child Cards
+// GET /parent/home — Family Overview & Child Cards (Parent OR Student)
 parentRouter.get(
   '/home',
-  authenticateParent,
+  authenticateAppUser,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const parentReq = req as AuthenticatedParentRequest;
-      const data = await ParentAppService.getFamilyOverview(
-        parentReq.parent.parentId
-      );
+      const appReq = req as AuthenticatedAppUserRequest;
+      const data =
+        appReq.appScope.role === 'student'
+          ? await ParentAppService.getStudentOverview(appReq.appScope.studentIds || [])
+          : await ParentAppService.getFamilyOverview(appReq.appScope.parentId!);
       return SuccessResponse({
         res,
         data,
-        message: 'تم جلب ملخص العائلة بنجاح',
+        message: 'تم جلب الملخص بنجاح',
       });
     } catch (error) {
       next(error);
@@ -281,13 +282,13 @@ parentRouter.get(
 // GET /parent/students/:studentId — Child Enrolled Subjects & Teachers
 parentRouter.get(
   '/students/:studentId',
-  authenticateParent,
+  authenticateAppUser,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const parentReq = req as AuthenticatedParentRequest;
+      const appReq = req as AuthenticatedAppUserRequest;
       const { studentId } = req.params;
       const data = await ParentAppService.getChildSubjects(
-        parentReq.parent.parentId,
+        appReq.appScope,
         studentId as string
       );
       return SuccessResponse({
@@ -304,13 +305,13 @@ parentRouter.get(
 // GET /parent/students/:studentId/card — Child Digital Smart Card (QR Code)
 parentRouter.get(
   '/students/:studentId/card',
-  authenticateParent,
+  authenticateAppUser,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const parentReq = req as AuthenticatedParentRequest;
+      const appReq = req as AuthenticatedAppUserRequest;
       const { studentId } = req.params;
       const data = await ParentAppService.getChildCard(
-        parentReq.parent.parentId,
+        appReq.appScope,
         studentId as string
       );
       return SuccessResponse({
@@ -327,13 +328,13 @@ parentRouter.get(
 // GET /parent/students/:studentId/attendance — Child Attendance History
 parentRouter.get(
   '/students/:studentId/attendance',
-  authenticateParent,
+  authenticateAppUser,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const parentReq = req as AuthenticatedParentRequest;
+      const appReq = req as AuthenticatedAppUserRequest;
       const { studentId } = req.params;
       const data = await ParentAppService.getChildAttendance(
-        parentReq.parent.parentId,
+        appReq.appScope,
         studentId as string,
         req.query as any
       );
@@ -351,13 +352,13 @@ parentRouter.get(
 // GET /parent/students/:studentId/exams — Child Exam Results
 parentRouter.get(
   '/students/:studentId/exams',
-  authenticateParent,
+  authenticateAppUser,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const parentReq = req as AuthenticatedParentRequest;
+      const appReq = req as AuthenticatedAppUserRequest;
       const { studentId } = req.params;
       const data = await ParentAppService.getChildExams(
-        parentReq.parent.parentId,
+        appReq.appScope,
         studentId as string,
         req.query as any
       );

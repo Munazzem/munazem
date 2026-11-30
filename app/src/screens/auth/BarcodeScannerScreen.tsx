@@ -17,6 +17,7 @@ import { typography, textStyles } from '../../theme/typography';
 import { spacing } from '../../theme/spacing';
 import { Button } from '../../components/common/Button';
 import { AuthApi } from '../../api/auth.api';
+import { queryClient } from '../../api/queryClient';
 import { useAuthStore } from '../../store/auth.store';
 import { showAlert } from '../../utils/alert.util';
 import { ArrowRight, QrCode, Keyboard } from 'lucide-react-native';
@@ -28,6 +29,7 @@ type Props = NativeStackScreenProps<AuthStackParamList, 'BarcodeScanner'>;
 
 export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => {
   const parentPhone = route.params?.parentPhone;
+  const mode = route.params?.mode || 'parent';
   const insets = useSafeAreaInsets();
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
@@ -36,6 +38,8 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
   const [webPermissionGranted, setWebPermissionGranted] = useState(false);
   const hasAutoRequestedRef = useRef(false);
   const setSession = useAuthStore((state) => state.setSession);
+  const setStudentSession = useAuthStore((state) => state.setStudentSession);
+  const updateAccessToken = useAuthStore((state) => state.updateAccessToken);
 
   const isWeb = Platform.OS === 'web';
   const webCameraUnsupportedReason = (() => {
@@ -95,6 +99,26 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
         rawBarcode = uuidMatch[0];
       }
 
+      if (mode === 'student') {
+        const stuRes = await AuthApi.studentLoginByBarcode(rawBarcode);
+        await setStudentSession({
+          student: stuRes.student,
+          accessToken: stuRes.token,
+          refreshToken: stuRes.refreshToken,
+        });
+        return;
+      }
+
+      if (mode === 'student_add_card') {
+        const addRes = await AuthApi.studentAddCard(rawBarcode);
+        await updateAccessToken(addRes.token);
+        queryClient.invalidateQueries({ queryKey: ['family-overview'] });
+        showAlert('تمت الإضافة', 'تمت إضافة كارت المدرس إلى قائمة مدرسينك بنجاح', () => {
+          navigation.goBack();
+        });
+        return;
+      }
+
       const response = await AuthApi.verifyBarcode({
         barcode: rawBarcode,
         ...(parentPhone ? { parentPhone } : {}),
@@ -140,7 +164,7 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
           <Text style={styles.permissionSubtitle}>{webCameraUnsupportedReason}</Text>
           <Button
             title="إدخال الكود يدوياً"
-            onPress={() => navigation.navigate('ManualBarcode', { parentPhone })}
+            onPress={() => navigation.navigate('ManualBarcode', { parentPhone, mode })}
             variant="primary"
             size="md"
             style={styles.permButton}
@@ -199,7 +223,7 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
           />
           <Button
             title="إدخال الكود يدوياً"
-            onPress={() => navigation.navigate('ManualBarcode', { parentPhone })}
+            onPress={() => navigation.navigate('ManualBarcode', { parentPhone, mode })}
             variant="outline"
             size="md"
           />
@@ -257,7 +281,7 @@ export const BarcodeScannerScreen: React.FC<Props> = ({ route, navigation }) => 
         <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 24) + spacing.md }]}>
           <Button
             title="إدخال رمز الكارت يدوياً"
-            onPress={() => navigation.navigate('ManualBarcode', { parentPhone })}
+            onPress={() => navigation.navigate('ManualBarcode', { parentPhone, mode })}
             variant="secondary"
             size="md"
             icon={<Keyboard size={18} color={colors.text} />}

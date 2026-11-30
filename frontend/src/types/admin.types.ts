@@ -65,6 +65,7 @@ export interface AdminTenant {
     studentCount: number;
     features?: {
         homeworkTracking?: boolean;
+        studentFilesEnabled?: boolean;
     };
     subscription: {
         planTier:       string;

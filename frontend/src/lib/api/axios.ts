@@ -1307,6 +1307,30 @@ async function resolveOfflineData(url: string, params?: any): Promise<any | null
 }
 
 /**
+ * Routes that MUST NOT be queued in the offline outbox (require live internet / R2 / external APIs).
+ */
+function isOnlineOnlyMutationRoute(rawUrl: string, rawData?: any): boolean {
+    const cleanPath = (rawUrl || '').split('?')[0].replace(/^https?:\/\/[^\/]+/, '');
+    if (
+        cleanPath.startsWith('/auth') ||
+        cleanPath.includes('/auth/') ||
+        cleanPath.startsWith('/teacher-messages/attachments') ||
+        cleanPath.startsWith('/whatsapp-cloud') ||
+        cleanPath.startsWith('/whatsapp') ||
+        cleanPath.startsWith('/admin') ||
+        cleanPath.startsWith('/ai/') ||
+        cleanPath.startsWith('/subscriptions') ||
+        cleanPath.includes('/upload')
+    ) {
+        return true;
+    }
+    if (typeof FormData !== 'undefined' && rawData instanceof FormData) {
+        return true;
+    }
+    return false;
+}
+
+/**
  * Handle offline CRUD mutations (POST, PUT, PATCH, DELETE) gracefully without throwing Network Error.
  * Persists changes into local IndexedDB and queues them in generic mutations outbox for auto-sync.
  */
@@ -1316,10 +1340,16 @@ async function resolveOfflineMutation(config: any): Promise<any | null> {
         const rawUrl = config.url || '';
         const [cleanPath] = rawUrl.split('?');
         const cleanUrl = cleanPath.replace(/^https?:\/\/[^\/]+/, '');
+
+        // NEVER intercept or queue online-only mutations (auth, R2 presign/uploads, WhatsApp Cloud, admin, AI, FormData)
+        if (isOnlineOnlyMutationRoute(rawUrl, config.data)) {
+            return null;
+        }
+
         const data = typeof config.data === 'string' ? JSON.parse(config.data || '{}') : (config.data || {});
 
-        // NEVER intercept or handle auth mutations offline
-        if (cleanUrl.startsWith('/auth') || cleanUrl.includes('/auth/')) {
+        // Don't queue teacher messages that contain file attachments offline
+        if (cleanUrl === '/teacher-messages' && Array.isArray(data?.attachments) && data.attachments.length > 0) {
             return null;
         }
 
@@ -3160,7 +3190,17 @@ apiClient.interceptors.response.use(
                     }
 
                     // When offline or experiencing network/timeout failure, do NOT redirect to login or trigger global error toasts
+                    // Except for explicit online-only mutations (file uploads, WhatsApp Cloud, admin, AI) so the user gets clear feedback
                     if (isOffline || isNetworkOrTimeoutError) {
+                        const isWrite = Boolean(error.config?.method && error.config.method.toLowerCase() !== 'get');
+                        if (
+                            isWrite &&
+                            !isAuthRoute &&
+                            !error.config?.headers?.['x-skip-error-toast'] &&
+                            isOnlineOnlyMutationRoute(url, error.config?.data)
+                        ) {
+                            toast.error('هذه العملية تتطلب اتصالاً بالإنترنت');
+                        }
                         return Promise.reject(error);
                     }
 

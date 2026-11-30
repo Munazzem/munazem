@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { ParentStudentModel } from '../../database/models/parent-student.model.js';
 import { ParentDeviceModel } from '../../database/models/parent-device.model.js';
+import { StudentAppDeviceModel } from '../../database/models/student-app-device.model.js';
 import { ParentNotificationModel } from '../../database/models/parent-notification.model.js';
 import { ParentModel } from '../../database/models/parent.model.js';
 import { StudentModel } from '../../database/models/student.model.js';
@@ -1510,9 +1511,6 @@ export class ParentPushService {
     grade: string;
     examDate: Date;
   }): Promise<void> {
-    const parentIds = await getParentsForStudent(params.studentId);
-    if (parentIds.length === 0) return;
-
     const {
       studentId,
       studentName,
@@ -1523,6 +1521,48 @@ export class ParentPushService {
       passed,
       grade,
     } = params;
+
+    // Also notify the student directly on their StudentAppDevice (exams & files/messages ONLY)
+    try {
+      const studentDevices = await StudentAppDeviceModel.find({
+        studentIds: new mongoose.Types.ObjectId(studentId),
+        isActive: true,
+        fcmToken: { $ne: null },
+      })
+        .select('fcmToken')
+        .lean();
+
+      const validStudentTokens = Array.from(
+        new Set(
+          studentDevices
+            .map((d) => d.fcmToken)
+            .filter((t): t is string => isValidExpoPushToken(t))
+        )
+      );
+
+      if (validStudentTokens.length > 0) {
+        const statusLabel = passed ? 'ناجح 🎉' : 'يحتاج لمراجعة';
+        const studentPushMsgs: ExpoPushMessage[] = validStudentTokens.map((to) => ({
+          to,
+          title: `نتيجة امتحان: ${examTitle}`,
+          body: `حصلت على ${score} من ${totalMarks} (${grade}) — ${statusLabel}`,
+          sound: 'default',
+          priority: 'high',
+          data: {
+            type: 'EXAM_RESULT',
+            studentId,
+            examId,
+            deepLink: buildDeepLink(studentId, 'exams'),
+          },
+        }));
+        await sendExpoMessages(studentPushMsgs).catch(() => {});
+      }
+    } catch (err) {
+      logger.warn('student_push_exam_error', { studentId, err });
+    }
+
+    const parentIds = await getParentsForStudent(params.studentId);
+    if (parentIds.length === 0) return;
 
     const { cleanName, teacherSig } = await resolveTeacherSigInfo(
       params.teacherId,
@@ -1707,9 +1747,10 @@ export class ParentPushService {
       };
       if (msg.targetType === 'GROUP') {
         studentQuery.groupId = msg.groupId;
-      } else {
+      } else if (msg.targetType === 'GRADE') {
         studentQuery.gradeLevel = msg.gradeLevel;
       }
+      // targetType === 'ALL' -> all active students of this teacher
 
       const students = await StudentModel.find(studentQuery)
         .select('_id studentName')
@@ -1726,6 +1767,72 @@ export class ParentPushService {
       }
 
       const allStudentIds = students.map((s) => s._id);
+
+      // ── Student-targeted messages & files (PDF / Images / Voice) ───────────
+      if ((msg as any).audience === 'STUDENTS') {
+        const studentDevices = await StudentAppDeviceModel.find({
+          studentIds: { $in: allStudentIds },
+          isActive: true,
+          fcmToken: { $ne: null },
+        })
+          .select('fcmToken')
+          .lean();
+
+        const validTokens = Array.from(
+          new Set(
+            studentDevices
+              .map((d) => d.fcmToken)
+              .filter((t): t is string => isValidExpoPushToken(t))
+          )
+        );
+
+        const attachments = (msg as any).attachments || [];
+        const hasPdf = attachments.some((a: any) => a.kind === 'PDF');
+        const hasImage = attachments.some((a: any) => a.kind === 'IMAGE');
+        const hasAudio = attachments.some((a: any) => a.kind === 'AUDIO');
+        const mediaLabel = hasPdf
+          ? 'ملف PDF جديد 📎'
+          : hasAudio
+            ? 'رسالة صوتية جديدة 🎙️'
+            : hasImage
+              ? 'صور جديدة 🖼️'
+              : 'رسالة جديدة 💬';
+
+        const pushTitle = msg.title
+          ? `${msg.title} — ${teacherSig}`
+          : `${mediaLabel} من ${teacherSig}`;
+        const pushBody = msg.body?.trim()
+          ? msg.body.trim().slice(0, 140)
+          : `أرسل لك ${teacherSig} ${mediaLabel}`;
+
+        let sentCount = 0;
+        const BATCH_SIZE = 100;
+        for (let i = 0; i < validTokens.length; i += BATCH_SIZE) {
+          const batch = validTokens.slice(i, i + BATCH_SIZE).map((to): ExpoPushMessage => ({
+            to,
+            title: pushTitle,
+            body: pushBody,
+            sound: 'default',
+            priority: 'high',
+            data: {
+              type: (msg as any).hasAttachments ? 'STUDENT_FILE' : 'STUDENT_MESSAGE',
+              messageId: msg._id.toString(),
+              deepLink: (msg as any).hasAttachments ? 'monazem://student/files' : 'monazem://student/messages',
+            },
+          }));
+          try {
+            const tickets = await sendExpoMessages(batch);
+            sentCount += tickets.filter((t) => t.status === 'ok').length;
+          } catch (err) {
+            logger.warn('student_push_message_batch_error', { messageId, err });
+          }
+        }
+
+        msg.status = 'SENT';
+        msg.pushSentCount = sentCount;
+        await msg.save();
+        return { insertedCount: students.length, pushCount: sentCount };
+      }
 
       // Chunk student IDs in slices of 500 to fetch ACTIVE ParentStudent links
       // Note: ONLY active links with studentModelType: 'Student' - NO regex fallback!
@@ -1954,9 +2061,51 @@ export class ParentPushService {
         return { inserted: false, pushSent: false };
       }
 
+      // If this inquiry came from a Student, notify the StudentAppDevice directly
+      if (inquiry.senderRole === 'STUDENT' || !inquiry.parentId) {
+        const studentDevices = await StudentAppDeviceModel.find({
+          studentIds: inquiry.studentId,
+          isActive: true,
+          fcmToken: { $ne: null },
+        })
+          .select('fcmToken')
+          .lean();
+
+        const validTokens = Array.from(
+          new Set(
+            studentDevices
+              .map((d) => d.fcmToken)
+              .filter((t): t is string => isValidExpoPushToken(t))
+          )
+        );
+
+        if (validTokens.length === 0) {
+          return { inserted: false, pushSent: false };
+        }
+
+        const replyText = (inquiry.reply.body || '').trim();
+        const pushMessages: ExpoPushMessage[] = validTokens.map((to) => ({
+          to,
+          title: 'رد المعلم على استفسارك',
+          body: replyText.length > 180 ? `${replyText.slice(0, 177)}...` : replyText,
+          sound: 'default',
+          priority: 'high',
+          data: {
+            type: 'STUDENT_INQUIRY_REPLY',
+            inquiryId: inquiry._id.toString(),
+            studentId: inquiry.studentId.toString(),
+          },
+        }));
+
+        await sendExpoMessages(pushMessages).catch(() => {});
+        return { inserted: true, pushSent: true };
+      }
+
+      const parentObjectId = inquiry.parentId;
+
       // Security A8: Ensure parent-student link is still ACTIVE (and teacher-student type)
       const activeLink = await ParentStudentModel.findOne({
-        parentId: inquiry.parentId,
+        parentId: parentObjectId,
         studentId: inquiry.studentId,
         status: 'ACTIVE',
       })
@@ -1991,7 +2140,7 @@ export class ParentPushService {
       };
 
       const inserted = await saveInAppNotificationSafe({
-        parentId: inquiry.parentId.toString(),
+        parentId: parentObjectId.toString(),
         studentId: inquiry.studentId.toString(),
         teacherId: inquiry.teacherId.toString(),
         type: ParentNotificationType.INQUIRY_REPLY,
@@ -2007,7 +2156,7 @@ export class ParentPushService {
       }
 
       try {
-        await deliverToParent(inquiry.parentId.toString(), {
+        await deliverToParent(parentObjectId.toString(), {
           title,
           body: pushBody,
           data,

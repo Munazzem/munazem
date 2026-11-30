@@ -1,3 +1,4 @@
+
 'use client';
 
 import { useEffect } from 'react';
@@ -29,11 +30,10 @@ export default function DashboardError({
         >
             <div className="max-w-md w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 rounded-3xl p-7 shadow-sm space-y-4">
                 <div
-                    className={`mx-auto w-14 h-14 rounded-2xl flex items-center justify-center ${
-                        isOfflineChunkError
+                    className={`mx-auto w-14 h-14 rounded-2xl flex items-center justify-center ${isOfflineChunkError
                             ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
                             : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                    }`}
+                        }`}
                 >
                     {isOfflineChunkError ? (
                         <WifiOff className="w-7 h-7" />

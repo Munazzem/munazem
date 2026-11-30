@@ -8,13 +8,12 @@ import { NotificationsScreen } from '../screens/notifications/NotificationsScree
 import { AttendanceScreen } from '../screens/attendance/AttendanceScreen';
 import { GradesScreen } from '../screens/grades/GradesScreen';
 import { SettingsScreen } from '../screens/settings/SettingsScreen';
-import { colors } from '../theme/colors';
 import { typography } from '../theme/typography';
 import { Home, Bell, CalendarCheck, Award, Settings } from 'lucide-react-native';
 
 const Tab = createBottomTabNavigator<AppTabsParamList>();
 
-const TAB_HEIGHT = 64;
+const TAB_HEIGHT = 66;
 
 interface TabIconProps {
   Icon: React.ComponentType<{ size: number; color: string; strokeWidth?: number }>;
@@ -28,6 +27,20 @@ const TabIcon: React.FC<TabIconProps> = ({ Icon, focused }) => (
       color={focused ? '#38bdf8' : '#64748b'}
       strokeWidth={focused ? 2.4 : 1.8}
     />
+  </View>
+);
+
+const CenterHomeIcon: React.FC<{ focused: boolean }> = ({ focused }) => (
+  <View style={styles.centerSlot}>
+    <View style={[styles.centerOuterRing, focused && styles.centerOuterRingActive]}>
+      <View style={[styles.centerCircle, focused && styles.centerCircleActive]}>
+        <Home
+          size={24}
+          color={focused ? '#0284c7' : '#07152b'}
+          strokeWidth={focused ? 2.6 : 2.2}
+        />
+      </View>
+    </View>
   </View>
 );
 
@@ -50,6 +63,7 @@ export const AppTabsNavigator: React.FC = () => {
           height: tabHeight,
           paddingBottom: bottomPadding,
           paddingTop: 8,
+          overflow: 'visible',
           shadowColor: '#000000',
           shadowOffset: { width: 0, height: -6 },
           shadowOpacity: 0.35,
@@ -58,7 +72,7 @@ export const AppTabsNavigator: React.FC = () => {
         },
         tabBarLabelStyle: {
           fontFamily: typography.bold,
-          fontSize: 11,
+          fontSize: 10.5,
           marginTop: 2,
           paddingBottom: 2,
         },
@@ -68,26 +82,10 @@ export const AppTabsNavigator: React.FC = () => {
       }}
     >
       <Tab.Screen
-        name="HomeTab"
-        component={HomeScreen}
-        options={{
-          tabBarLabel: 'الرئيسية',
-          tabBarIcon: ({ focused }) => <TabIcon Icon={Home} focused={focused} />,
-        }}
-      />
-      <Tab.Screen
-        name="NotificationsTab"
-        component={NotificationsScreen}
-        options={{
-          tabBarLabel: 'الإشعارات',
-          tabBarIcon: ({ focused }) => <TabIcon Icon={Bell} focused={focused} />,
-        }}
-      />
-      <Tab.Screen
         name="AttendanceTab"
         component={AttendanceScreen}
         options={{
-          tabBarLabel: 'الغياب والحضور',
+          tabBarLabel: 'الحضور',
           tabBarIcon: ({ focused }) => <TabIcon Icon={CalendarCheck} focused={focused} />,
         }}
       />
@@ -97,6 +95,22 @@ export const AppTabsNavigator: React.FC = () => {
         options={{
           tabBarLabel: 'الدرجات',
           tabBarIcon: ({ focused }) => <TabIcon Icon={Award} focused={focused} />,
+        }}
+      />
+      <Tab.Screen
+        name="HomeTab"
+        component={HomeScreen}
+        options={{
+          tabBarLabel: 'الرئيسية',
+          tabBarIcon: ({ focused }) => <CenterHomeIcon focused={focused} />,
+        }}
+      />
+      <Tab.Screen
+        name="NotificationsTab"
+        component={NotificationsScreen}
+        options={{
+          tabBarLabel: 'الإشعارات',
+          tabBarIcon: ({ focused }) => <TabIcon Icon={Bell} focused={focused} />,
         }}
       />
       <Tab.Screen
@@ -113,7 +127,7 @@ export const AppTabsNavigator: React.FC = () => {
 
 const styles = StyleSheet.create({
   iconContainer: {
-    width: 44,
+    width: 42,
     height: 30,
     borderRadius: 15,
     alignItems: 'center',
@@ -121,5 +135,42 @@ const styles = StyleSheet.create({
   },
   iconContainerActive: {
     backgroundColor: 'rgba(56, 189, 248, 0.16)',
+  },
+  centerSlot: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: -28,
+  },
+  centerOuterRing: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    backgroundColor: '#07152b',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  centerOuterRingActive: {
+    borderColor: 'rgba(56, 189, 248, 0.55)',
+  },
+  centerCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 10,
+  },
+  centerCircleActive: {
+    shadowColor: '#38bdf8',
+    shadowOpacity: 0.55,
+    shadowRadius: 14,
+    elevation: 12,
   },
 });

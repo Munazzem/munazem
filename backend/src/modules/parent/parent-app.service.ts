@@ -21,10 +21,18 @@ import { CenterAttendanceModel } from '../../database/models/center-attendance.m
 import { CenterPackageModel } from '../../database/models/center-package.model.js';
 import { CenterGroupModel } from '../../database/models/center-group.model.js';
 import { CenterTeacherModel } from '../../database/models/center-teacher.model.js';
-import { assertParentStudentAccess } from '../../middlewares/parent-auth.middleware.js';
+import { assertParentStudentAccess, assertAppStudentAccess } from '../../middlewares/parent-auth.middleware.js';
+import type { IAppUserScope } from '../../types/parent.types.js';
 import { NotFoundException } from '../../common/utils/response/error.responce.js';
 import { getPhoneSearchFilter } from './parent-auth.service.js';
 import { formatTimeEgypt, format24hToEgypt12h, getArabicMonthName } from '../../common/utils/date.util.js';
+
+function resolveScope(parentIdOrScope: string | IAppUserScope): IAppUserScope {
+  if (typeof parentIdOrScope === 'string') {
+    return { role: 'parent', parentId: parentIdOrScope, deviceId: '' };
+  }
+  return parentIdOrScope;
+}
 
 function formatCenterName(name?: string, fallback = 'السنتر'): string {
   if (!name) return fallback;
@@ -574,10 +582,281 @@ export class ParentAppService {
   }
 
   /**
+   * Student Home Overview: returns the student's own teachers/subjects & QR card
+   * with ZERO financial data (debt/balance strictly omitted/zeroed).
+   */
+  static async getStudentOverview(studentIds: string[]) {
+    const validObjIds = studentIds
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+
+    const [teacherStudents, centerStudents] = await Promise.all([
+      StudentModel.find({ _id: { $in: validObjIds }, isActive: { $ne: false } })
+        .populate({ path: 'teacherId', select: 'name subject centerName', strictPopulate: false })
+        .populate({ path: 'groupId', select: 'name schedule', strictPopulate: false })
+        .lean(),
+      CenterStudentModel.find({ _id: { $in: validObjIds }, isActive: { $ne: false } })
+        .populate({ path: 'centerId', select: 'name address phone', strictPopulate: false })
+        .lean(),
+    ]);
+
+    const subjects: any[] = [];
+    let primaryName = 'الطالب';
+    let primaryGrade = '';
+    let primaryId = studentIds[0] || '';
+    let primaryCode = '';
+    let primaryQr = '';
+    let primaryCardNumber: string | null = null;
+
+    for (const s of teacherStudents as any[]) {
+      if (!primaryName || primaryName === 'الطالب') {
+        primaryName = s.studentName || 'الطالب';
+        primaryGrade = s.gradeLevel || '';
+        primaryId = s._id.toString();
+        primaryCode = s.studentCode || '';
+      }
+
+      const card = await CardModel.findOne({ studentId: s._id, status: 'LINKED' }).lean();
+      const qrValue = card?.cardToken || s.barcode || s.studentCode || '';
+      if (!primaryQr) {
+        primaryQr = qrValue;
+        primaryCardNumber = card?.cardNumber || null;
+      }
+
+      const [rawAtts, snaps, latestEx] = await Promise.all([
+        AttendanceModel.find({ studentId: s._id })
+          .populate('sessionId', 'date')
+          .lean() as Promise<any[]>,
+        AttendanceSnapshotModel.find(
+          {
+            $or: [
+              { 'presentStudents.studentId': s._id },
+              { 'absentStudents.studentId': s._id },
+              { 'guestStudents.studentId': s._id },
+              { 'compensatedStudents.studentId': s._id },
+            ],
+          },
+          {
+            date: 1,
+            sessionId: 1,
+            presentStudents: 1,
+            absentStudents: 1,
+            guestStudents: 1,
+            compensatedStudents: 1,
+          }
+        ).lean() as Promise<any[]>,
+        ExamResultModel.findOne({ studentId: s._id })
+          .sort({ createdAt: -1 })
+          .populate('examId', 'title totalMarks')
+          .lean() as Promise<any>,
+      ]);
+
+      // Exact same deduplicated priority calculation as getFamilyOverview & getChildAttendance
+      const sessionMap = new Map<string, { date: Date; status: string; priority: number; isGuest: boolean }>();
+      for (const r of rawAtts) {
+        let status = 'ABSENT';
+        let priority = 1;
+        if (r.isGuest && r.status === 'PRESENT') { status = 'GUEST'; priority = 3; }
+        else if (r.status === 'PRESENT' || r.status === 'LATE') { status = 'PRESENT'; priority = 4; }
+        else if (r.status === 'EXCUSED') { status = 'EXCUSED'; priority = 2; }
+        else { status = 'ABSENT'; priority = 1; }
+
+        const recordDate = r.sessionId?.date || r.scannedAt || r.createdAt;
+        const key = r.sessionId
+          ? (r.sessionId._id?.toString() ?? r.sessionId.toString())
+          : r._id.toString();
+
+        const ex = sessionMap.get(key);
+        if (!ex || priority > ex.priority) {
+          sessionMap.set(key, { date: recordDate, status, priority, isGuest: !!r.isGuest });
+        }
+      }
+
+      const sidStr = s._id.toString();
+      for (const snap of snaps) {
+        const presentEntry = snap.presentStudents?.find((x: any) => x.studentId?.toString() === sidStr);
+        const isAbsent = snap.absentStudents?.some((x: any) => x.studentId?.toString() === sidStr);
+        const isGuest = snap.guestStudents?.some((x: any) => x.studentId?.toString() === sidStr);
+        const isCompensated = snap.compensatedStudents?.some((x: any) => x.studentId?.toString() === sidStr);
+
+        let status = 'UNKNOWN';
+        let priority = 0;
+        if (isCompensated || presentEntry?.status === 'EXCUSED') { status = 'EXCUSED'; priority = 2; }
+        else if (presentEntry) { status = 'PRESENT'; priority = 4; }
+        else if (isGuest) { status = 'GUEST'; priority = 3; }
+        else if (isAbsent) { status = 'ABSENT'; priority = 1; }
+
+        if (status !== 'UNKNOWN' && snap.date) {
+          const key = snap.sessionId ? snap.sessionId.toString() : snap._id?.toString() || 'snap';
+          const ex = sessionMap.get(key);
+          if (!ex || priority > ex.priority) {
+            sessionMap.set(key, {
+              date: snap.date,
+              status,
+              priority,
+              isGuest: ex?.isGuest || !!isGuest || status === 'GUEST',
+            });
+          }
+        }
+      }
+
+      const allEntries = Array.from(sessionMap.values());
+      const guestCount = allEntries.filter((e) => e.status === 'GUEST' || e.isGuest).length;
+      let availableGuestCredits = guestCount;
+      const effectiveEntries = allEntries.filter((e) => {
+        if (e.status === 'EXCUSED' && availableGuestCredits > 0) {
+          availableGuestCredits--;
+          return false;
+        }
+        return true;
+      });
+
+      const presAtt = effectiveEntries.filter((e) => e.status === 'PRESENT').length;
+      const absAtt = effectiveEntries.filter((e) => e.status === 'ABSENT').length;
+      const excAtt = effectiveEntries.filter((e) => e.status === 'EXCUSED').length;
+      const guestAtt = effectiveEntries.filter((e) => e.status === 'GUEST').length;
+      const totalAtt = effectiveEntries.length;
+      const attendedCount = presAtt + guestAtt + excAtt;
+      const attendanceRate = totalAtt > 0 ? Math.round((attendedCount / totalAtt) * 100) : 0;
+
+      const latestAtt = rawAtts.sort(
+        (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      )[0] || null;
+
+      subjects.push({
+        studentId: s._id.toString(),
+        teacherId: s.teacherId?._id?.toString() || '',
+        teacherName: s.teacherId?.name || 'المعلم',
+        subject: s.teacherId?.subject || 'مادة دراسية',
+        centerName: s.teacherId?.centerName || '',
+        groupId: s.groupId?._id?.toString() || '',
+        groupName: s.groupId?.name || 'مجموعة',
+        schedule: s.groupId?.schedule || [],
+        studentCode: s.studentCode || '',
+        cardNumber: card?.cardNumber || null,
+        qrValue,
+        isCenter: false,
+        attendanceRate,
+        presentCount: presAtt,
+        absentCount: absAtt,
+        excusedCount: excAtt,
+        guestCount: guestAtt,
+        totalSessions: totalAtt,
+        latestAttendance: latestAtt
+          ? {
+              status: latestAtt.status,
+              date: (latestAtt as any).createdAt?.toISOString(),
+            }
+          : null,
+        latestExam:
+          latestEx && latestEx.examId
+            ? {
+                title: latestEx.examId.title,
+                score: latestEx.score,
+                totalMarks: latestEx.examId.totalMarks,
+                date: latestEx.createdAt?.toISOString(),
+                subject: s.teacherId?.subject || 'مادة',
+                teacherName: s.teacherId?.name || 'المعلم',
+              }
+            : null,
+      });
+    }
+
+    for (const cs of centerStudents as any[]) {
+      if (!primaryName || primaryName === 'الطالب') {
+        primaryName = cs.studentName || 'الطالب';
+        primaryGrade = cs.gradeLevel || '';
+        primaryId = cs._id.toString();
+        primaryCode = cs.studentCode || '';
+      }
+
+      const [card, checkInsCount, centerAtts] = await Promise.all([
+        CardModel.findOne({ centerStudentId: cs._id, status: 'LINKED' }).lean(),
+        CenterCheckInModel.countDocuments({ studentId: cs._id }),
+        CenterAttendanceModel.find({ studentId: cs._id }).select('status').lean() as Promise<any[]>,
+      ]);
+
+      const qrValue = card?.cardToken || cs.barcode || cs.studentCode || '';
+      if (!primaryQr) {
+        primaryQr = qrValue;
+        primaryCardNumber = card?.cardNumber || null;
+      }
+
+      const centerTotal = centerAtts.length;
+      const centerPresent = centerAtts.filter((a: any) =>
+        ['PRESENT', 'LATE', 'EXCUSED'].includes(a.status)
+      ).length;
+      const centerAttendanceRate =
+        centerTotal > 0 ? Math.round((centerPresent / centerTotal) * 100) : checkInsCount > 0 ? 100 : 0;
+
+      subjects.push({
+        studentId: cs._id.toString(),
+        teacherId: '',
+        teacherName: formatCenterName(cs.centerId?.name),
+        subject: 'سنتر تعليمي',
+        centerName: formatCenterName(cs.centerId?.name),
+        groupId: '',
+        groupName: cs.gradeLevel || 'السنتر',
+        schedule: [],
+        studentCode: cs.studentCode || '',
+        cardNumber: card?.cardNumber || null,
+        qrValue,
+        isCenter: true,
+        attendanceRate: centerAttendanceRate,
+        checkInsCount,
+        latestAttendance: null,
+        latestExam: null,
+      });
+    }
+
+    const todayDate = new Date().toLocaleDateString('ar-EG', {
+      timeZone: 'Africa/Cairo',
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    });
+
+    const primarySubject = subjects[0] || null;
+    const childCard =
+      subjects.length > 0
+        ? [
+            {
+              id: primaryId,
+              studentName: primaryName,
+              gradeLevel: primaryGrade,
+              studentCode: primaryCode,
+              cardNumber: primaryCardNumber,
+              qrValue: primaryQr,
+              isCenter: primarySubject?.isCenter ?? false,
+              attendanceRate: primarySubject?.attendanceRate ?? 100,
+              latestAttendance: primarySubject?.latestAttendance ?? null,
+              latestExam: primarySubject?.latestExam ?? null,
+              outstandingDebt: 0,
+              hasDebt: false,
+              subjects,
+            },
+          ]
+        : [];
+
+    return {
+      role: 'student' as const,
+      parentName: primaryName,
+      studentName: primaryName,
+      todayFormatted: todayDate,
+      healthStatus: subjects.length > 0 ? ('ALL_GOOD' as const) : ('NO_DATA' as const),
+      alertMessage: 'أهلاً بك! تابع حضورك ودرجاتك وملفاتك الدراسية من هنا.',
+      totalChildren: childCard.length,
+      totalOutstandingDebt: 0,
+      children: childCard,
+    };
+  }
+
+  /**
    * Child Details: Enrolled Subjects & Teachers
    */
-  static async getChildSubjects(parentId: string, studentId: string) {
-    await assertParentStudentAccess(parentId, studentId);
+  static async getChildSubjects(parentIdOrScope: string | IAppUserScope, studentId: string) {
+    const scope = resolveScope(parentIdOrScope);
+    await assertAppStudentAccess(scope, studentId);
 
     const [baseStudent, baseCenterStudent] = await Promise.all([
       StudentModel.findById(studentId).lean(),
@@ -688,20 +967,23 @@ export class ParentAppService {
       return subjects;
     }
 
-    // Find all linked students sharing this child's name for this parent
-    const links = await ParentStudentModel.find({
-      parentId: new mongoose.Types.ObjectId(parentId),
-      status: 'ACTIVE',
-    })
-      .populate({
-        path: 'studentId',
-        strictPopulate: false,
-        populate: [
-          { path: 'teacherId', select: 'name subject centerName', strictPopulate: false },
-          { path: 'groupId', select: 'name schedule', strictPopulate: false },
-        ],
-      })
-      .lean();
+    // Find all linked students sharing this child's name (parent) or linked studentIds (student)
+    const links: any[] =
+      scope.role === 'student'
+        ? (scope.studentIds || []).map((id) => ({ studentId: new mongoose.Types.ObjectId(id) }))
+        : await ParentStudentModel.find({
+            parentId: new mongoose.Types.ObjectId(scope.parentId!),
+            status: 'ACTIVE',
+          })
+            .populate({
+              path: 'studentId',
+              strictPopulate: false,
+              populate: [
+                { path: 'teacherId', select: 'name subject centerName', strictPopulate: false },
+                { path: 'groupId', select: 'name schedule', strictPopulate: false },
+              ],
+            })
+            .lean();
 
     const matchingEnrollments = await Promise.all(
       links
@@ -751,8 +1033,9 @@ export class ParentAppService {
   /**
    * Child Digital Smart Card (QR Code & Details)
    */
-  static async getChildCard(parentId: string, studentId: string) {
-    await assertParentStudentAccess(parentId, studentId);
+  static async getChildCard(parentIdOrScope: string | IAppUserScope, studentId: string) {
+    const scope = resolveScope(parentIdOrScope);
+    await assertAppStudentAccess(scope, studentId);
 
     const [student, centerStudent] = await Promise.all([
       StudentModel.findById(studentId)
@@ -816,8 +1099,9 @@ export class ParentAppService {
    * Uses identical priority logic to ReportsService so counts match the dashboard system exactly.
    * Priority: PRESENT/LATE (4) > GUEST (3) > EXCUSED (2) > ABSENT (1)
    */
-  static async getChildAttendance(parentId: string, studentId: string, params?: { subjectId?: string; all?: string }) {
-    await assertParentStudentAccess(parentId, studentId);
+  static async getChildAttendance(parentIdOrScope: string | IAppUserScope, studentId: string, params?: { subjectId?: string; all?: string }) {
+    const scope = resolveScope(parentIdOrScope);
+    await assertAppStudentAccess(scope, studentId);
 
     const [baseStudent, baseCenterStudent] = await Promise.all([
       StudentModel.findById(studentId).lean(),
@@ -916,24 +1200,30 @@ export class ParentAppService {
     let targetStudentIds: mongoose.Types.ObjectId[] = [baseStudent!._id as any];
 
     if (params?.all === 'true') {
-      const links = await ParentStudentModel.find({
-        parentId: new mongoose.Types.ObjectId(parentId),
-        status: 'ACTIVE',
-      }).populate('studentId', 'studentName').lean();
+      if (scope.role === 'student') {
+        targetStudentIds = (scope.studentIds || [])
+          .filter((id) => mongoose.Types.ObjectId.isValid(id))
+          .map((id) => new mongoose.Types.ObjectId(id));
+      } else {
+        const links = await ParentStudentModel.find({
+          parentId: new mongoose.Types.ObjectId(scope.parentId!),
+          status: 'ACTIVE',
+        }).populate('studentId', 'studentName').lean();
 
-      const populatedStudents = await Promise.all(
-        links.map(async (l) => {
-          let s = l.studentId as any;
-          if (!s || !s.studentName) {
-            s = await StudentModel.findById(l.studentId).select('studentName').lean();
-          }
-          return s;
-        })
-      );
+        const populatedStudents = await Promise.all(
+          links.map(async (l) => {
+            let s = l.studentId as any;
+            if (!s || !s.studentName) {
+              s = await StudentModel.findById(l.studentId).select('studentName').lean();
+            }
+            return s;
+          })
+        );
 
-      targetStudentIds = populatedStudents
-        .filter(s => s && s.studentName === baseStudent!.studentName)
-        .map(s => s._id);
+        targetStudentIds = populatedStudents
+          .filter(s => s && s.studentName === baseStudent!.studentName)
+          .map(s => s._id);
+      }
     } else if (params?.subjectId && params.subjectId !== 'ALL' && mongoose.Types.ObjectId.isValid(params.subjectId)) {
       targetStudentIds = [new mongoose.Types.ObjectId(params.subjectId)];
     }
@@ -1162,8 +1452,9 @@ export class ParentAppService {
   /**
    * Child Details: Exam Results
    */
-  static async getChildExams(parentId: string, studentId: string, params?: { subjectId?: string; all?: string }) {
-    await assertParentStudentAccess(parentId, studentId);
+  static async getChildExams(parentIdOrScope: string | IAppUserScope, studentId: string, params?: { subjectId?: string; all?: string }) {
+    const scope = resolveScope(parentIdOrScope);
+    await assertAppStudentAccess(scope, studentId);
 
     const [baseStudent, baseCenterStudent] = await Promise.all([
       StudentModel.findById(studentId).lean(),
@@ -1179,26 +1470,33 @@ export class ParentAppService {
     let query: any = {};
 
     if (params?.all === 'true') {
-      const links = await ParentStudentModel.find({
-        parentId: new mongoose.Types.ObjectId(parentId),
-        status: 'ACTIVE',
-      }).populate('studentId', 'studentName').lean();
+      if (scope.role === 'student') {
+        const studentObjIds = (scope.studentIds || [])
+          .filter((id) => mongoose.Types.ObjectId.isValid(id))
+          .map((id) => new mongoose.Types.ObjectId(id));
+        query = { studentId: { $in: studentObjIds } };
+      } else {
+        const links = await ParentStudentModel.find({
+          parentId: new mongoose.Types.ObjectId(scope.parentId!),
+          status: 'ACTIVE',
+        }).populate('studentId', 'studentName').lean();
 
-      const populatedStudents = await Promise.all(
-        links.map(async (l) => {
-          let s = l.studentId as any;
-          if (!s || !s.studentName) {
-            s = await StudentModel.findById(l.studentId).select('studentName').lean();
-          }
-          return s;
-        })
-      );
+        const populatedStudents = await Promise.all(
+          links.map(async (l) => {
+            let s = l.studentId as any;
+            if (!s || !s.studentName) {
+              s = await StudentModel.findById(l.studentId).select('studentName').lean();
+            }
+            return s;
+          })
+        );
 
-      const childStudentIds = populatedStudents
-        .filter(s => s && s.studentName === baseStudent!.studentName)
-        .map(s => s._id);
+        const childStudentIds = populatedStudents
+          .filter(s => s && s.studentName === baseStudent!.studentName)
+          .map(s => s._id);
 
-      query = { studentId: { $in: childStudentIds } };
+        query = { studentId: { $in: childStudentIds } };
+      }
     } else if (params?.subjectId && params.subjectId !== 'ALL' && mongoose.Types.ObjectId.isValid(params.subjectId)) {
       query = {
         $or: [

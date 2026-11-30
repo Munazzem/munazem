@@ -39,12 +39,25 @@ function resolveApiBaseUrl(): string {
 export const API_BASE_URL = resolveApiBaseUrl();
 
 export const ENDPOINTS = {
-  // Auth
+  // App Version (Mandatory Force Update)
+  APP_VERSION: '/app/version',
+
+  // Parent Auth
   VERIFY_BARCODE: '/parent/auth/verify-barcode',
   LOGIN_PHONE: '/parent/auth/login-phone',
   REFRESH: '/parent/auth/refresh',
   CONFIRM_DISCOVERED: '/parent/auth/confirm-discovered',
   LOGOUT: '/parent/auth/logout',
+
+  // Student Auth & Messages/Files
+  STUDENT_LOGIN: '/student/auth/login',
+  STUDENT_ADD_CARD: '/student/auth/add-card',
+  STUDENT_REFRESH: '/student/auth/refresh',
+  STUDENT_LOGOUT: '/student/auth/logout',
+  STUDENT_DEVICE_TOKEN: '/student/device/token',
+  STUDENT_MESSAGES: '/student/messages',
+  STUDENT_MESSAGE_READ: (id: string) => `/student/messages/${id}/read`,
+  STUDENT_INQUIRIES: '/student/inquiries',
 
   // Home & Children
   HOME: '/parent/home',

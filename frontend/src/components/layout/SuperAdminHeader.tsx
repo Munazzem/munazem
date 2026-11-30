@@ -13,6 +13,7 @@ import {
     Bot,
     FileText,
     Cloud,
+    FolderUp,
     Menu,
     X,
 } from 'lucide-react';
@@ -48,6 +49,7 @@ export function SuperAdminHeader() {
         { name: 'مراقبة الرسائل',  href: '/admin/monitoring',        icon: Bot             },
         { name: 'قوالب الواتساب',  href: '/admin/settings/templates',icon: FileText        },
         { name: 'واتساب Cloud',    href: '/admin/whatsapp-cloud',    icon: Cloud           },
+        { name: 'ملفات الطلاب',    href: '/admin/student-files',     icon: FolderUp        },
         { name: 'الإعدادات',       href: '/admin/settings',          icon: Settings        },
     ];
 

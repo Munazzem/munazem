@@ -5,6 +5,7 @@ import type {
   InquiryCountsResponse,
   InquiryDetailResponse,
   InquiryBoxFilter,
+  InquirySenderRole,
   InquiryStateFilter,
   PaginatedInquiriesResponse,
   ParentInquiry,
@@ -17,8 +18,12 @@ interface ApiEnvelope<T> {
   data: T;
 }
 
-export const fetchInquiryCounts = async (): Promise<InquiryCountsResponse> => {
-  const res = await apiClient.get('/inquiries/counts');
+export const fetchInquiryCounts = async (
+  senderRole?: InquirySenderRole
+): Promise<InquiryCountsResponse> => {
+  const res = await apiClient.get('/inquiries/counts', {
+    params: senderRole ? { senderRole } : undefined,
+  });
   return (res as unknown as ApiEnvelope<InquiryCountsResponse>).data;
 };
 
@@ -26,6 +31,7 @@ export const fetchStaffInquiries = async (
   filters: {
     box?: InquiryBoxFilter;
     state?: InquiryStateFilter;
+    senderRole?: InquirySenderRole;
     category?: InquiryCategory;
     studentId?: string;
     page?: number;

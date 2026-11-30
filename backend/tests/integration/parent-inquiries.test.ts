@@ -561,6 +561,8 @@ describe('Phase 3 Integration: Parent Inquiries APIs, RBAC, State Machine & Race
       assistantOpen: 1,
       escalatedOpen: 1,
       totalOpen: 2,
+      parentOpen: 2,
+      studentOpen: 0,
     });
 
     // Check GET /inquiries/:id with computed studentContext

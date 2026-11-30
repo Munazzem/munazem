@@ -22,6 +22,7 @@ const TEACHER_ROUTES = [
     '/smart-card',
     '/messages',
     '/inquiries',
+    '/student-inquiries',
     '/assistants',
     '/dashboard/settings',
     // Dynamic route App-Shell templates used by Service Worker offline matcher
@@ -71,8 +72,15 @@ export function CacheWarmer() {
         if (typeof window === 'undefined' || !navigator.onLine) return;
         if (isWarmingRef.current) return;
 
+        if (user.role === 'superAdmin') return;
+
         const isCenterRole = user.role === 'centerOwner' || user.role === 'centerSupervisor';
-        const routesToWarm = isCenterRole ? CENTER_ROUTES : TEACHER_ROUTES;
+        const routesToWarm = isCenterRole
+            ? CENTER_ROUTES
+            : [
+                ...TEACHER_ROUTES,
+                ...(user.features?.studentFilesEnabled ? ['/student-files'] : []),
+            ];
 
         const warmRoutes = async (force = false) => {
             if (!navigator.onLine || isWarmingRef.current) return;
