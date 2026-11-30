@@ -7,7 +7,7 @@
  * - Full dynamic route shell matching for Teacher & Center
  */
 
-const CACHE_VERSION = 'v5';
+const CACHE_VERSION = 'v6';
 const STATIC_CACHE = `next-static-assets-${CACHE_VERSION}`;
 const PAGES_CACHE = `pages-${CACHE_VERSION}`;
 const RSC_CACHE = `pages-rsc-${CACHE_VERSION}`;

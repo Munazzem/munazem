@@ -1,3 +1,4 @@
+
 import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -39,6 +40,13 @@ const waCloudDefaultPhoneNumberId = process.env.WA_CLOUD_DEFAULT_PHONE_NUMBER_ID
 const waCloudDefaultWabaId        = process.env.WA_CLOUD_DEFAULT_WABA_ID        ?? '';
 const waCloudDefaultAccessToken   = process.env.WA_CLOUD_DEFAULT_ACCESS_TOKEN   ?? '';
 
+// ── Cloudflare R2 (S3-compatible Object Storage for student files/media) ────
+const r2AccountId       = process.env.R2_ACCOUNT_ID       ?? '';
+const r2AccessKeyId     = process.env.R2_ACCESS_KEY_ID    ?? '';
+const r2SecretAccessKey = process.env.R2_SECRET_ACCESS_KEY ?? '';
+const r2BucketName      = process.env.R2_BUCKET_NAME      ?? 'monazem-media';
+const r2Endpoint        = process.env.R2_ENDPOINT         ?? (r2AccountId ? `https://${r2AccountId}.r2.cloudflarestorage.com` : '');
+
 export const envVars = {
   mongo_url,
   port,
@@ -63,4 +71,9 @@ export const envVars = {
   waCloudDefaultPhoneNumberId,
   waCloudDefaultWabaId,
   waCloudDefaultAccessToken,
+  r2AccountId,
+  r2AccessKeyId,
+  r2SecretAccessKey,
+  r2BucketName,
+  r2Endpoint,
 };

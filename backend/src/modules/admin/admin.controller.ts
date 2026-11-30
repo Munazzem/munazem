@@ -250,6 +250,107 @@ adminRouter.patch('/platform-settings/plan-prices', async (req: Request, res: Re
     } catch (error) { next(error); }
 });
 
+// ── GET /admin/platform-settings/mobile-app ─────────────────────────
+adminRouter.get('/platform-settings/mobile-app', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+        const { MobileAppVersionService } = await import('../student-app/mobile-app-version.service.js');
+        const data = await MobileAppVersionService.getConfig();
+        return SuccessResponse({ res, data, message: 'Mobile app config fetched successfully' });
+    } catch (error) { next(error); }
+});
+
+// ── PATCH /admin/platform-settings/mobile-app ───────────────────────
+adminRouter.patch('/platform-settings/mobile-app', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const { MobileAppVersionService } = await import('../student-app/mobile-app-version.service.js');
+        const data = await MobileAppVersionService.updateConfig(req.body || {});
+        return SuccessResponse({ res, data, message: 'تم تحديث إعدادات إصدار التطبيق بنجاح' });
+    } catch (error) { next(error); }
+});
+
+// ── GET /admin/storage-usage — R2 media storage analytics per teacher ──
+adminRouter.get('/storage-usage', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+        const { UserModel } = await import('../../database/models/user.model.js');
+        const { UserRole } = await import('../../common/enums/enum.service.js');
+        const teachers = await UserModel.find({ role: UserRole.teacher })
+            .select('name phone subject storageUsage features')
+            .sort({ 'storageUsage.totalBytes': -1 })
+            .lean() as any[];
+
+        let totalBytes = 0;
+        let totalPdfs = 0;
+        let totalImages = 0;
+        let totalAudios = 0;
+
+        const breakdown = teachers.map((t) => {
+            const u = t.storageUsage || { totalBytes: 0, pdfCount: 0, imageCount: 0, audioCount: 0 };
+            totalBytes += u.totalBytes || 0;
+            totalPdfs += u.pdfCount || 0;
+            totalImages += u.imageCount || 0;
+            totalAudios += u.audioCount || 0;
+            return {
+                teacherId: t._id.toString(),
+                name: t.name,
+                phone: t.phone,
+                subject: t.subject || '',
+                studentFilesEnabled: Boolean(t.features?.studentFilesEnabled),
+                totalBytes: u.totalBytes || 0,
+                totalMB: Math.round(((u.totalBytes || 0) / (1024 * 1024)) * 100) / 100,
+                pdfCount: u.pdfCount || 0,
+                imageCount: u.imageCount || 0,
+                audioCount: u.audioCount || 0,
+            };
+        });
+
+        return SuccessResponse({
+            res,
+            data: {
+                summary: {
+                    totalBytes,
+                    totalMB: Math.round((totalBytes / (1024 * 1024)) * 100) / 100,
+                    totalGB: Math.round((totalBytes / (1024 * 1024 * 1024)) * 1000) / 1000,
+                    totalPdfs,
+                    totalImages,
+                    totalAudios,
+                    teachersWithFiles: breakdown.filter((b) => b.totalBytes > 0).length,
+                },
+                teachers: breakdown,
+            },
+            message: 'تم جلب إحصائيات استهلاك التخزين بنجاح',
+        });
+    } catch (error) { next(error); }
+});
+
+// ── PATCH /admin/tenants/:id/student-files-access — Toggle R2 file uploads per teacher ──
+adminRouter.patch('/tenants/:id/student-files-access', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const { UserModel } = await import('../../database/models/user.model.js');
+        const enabled = Boolean(req.body?.enabled);
+        const updated = await UserModel.findByIdAndUpdate(
+            req.params.id,
+            { $set: { 'features.studentFilesEnabled': enabled } },
+            { new: true }
+        ).select('_id name features').lean() as any;
+
+        if (!updated) {
+            return res.status(404).json({ message: 'المعلم غير موجود' });
+        }
+
+        return SuccessResponse({
+            res,
+            data: {
+                teacherId: updated._id.toString(),
+                name: updated.name,
+                studentFilesEnabled: Boolean(updated.features?.studentFilesEnabled),
+            },
+            message: enabled
+                ? 'تم تفعيل ميزة رفع الملفات والصور والصوتيات للمعلم'
+                : 'تم إيقاف ميزة رفع الملفات والصور والصوتيات للمعلم',
+        });
+    } catch (error) { next(error); }
+});
+
 // ── GET /admin/settings/whatsapp-templates ─────────────────────────
 adminRouter.get('/settings/whatsapp-templates', async (_req: Request, res: Response, next: NextFunction) => {
     try {

@@ -58,6 +58,7 @@ export interface User {
     };
     features?: {
         homeworkTracking?: boolean;
+        studentFilesEnabled?: boolean;
     };
 }
 

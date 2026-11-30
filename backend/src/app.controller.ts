@@ -24,6 +24,7 @@ import notebooksRouter from './modules/notebooks/notebooks.controller.js';
 import reportsRouter from './modules/reports/reports.controller.js';
 import examsRouter, { aiProxyRouter }  from './modules/exams/exams.controller.js';
 import parentRouter from './modules/parent/parent.controller.js';
+import studentAppRouter, { appConfigRouter } from './modules/student-app/student-app.controller.js';
 import adminRouter  from './modules/admin/admin.controller.js';
 import whatsappRouter from './modules/whatsapp/whatsapp.controller.js';
 import whatsappCloudRouter, { whatsappCloudWebhookRouter } from './modules/whatsapp-cloud/whatsapp-cloud.controller.js';
@@ -177,6 +178,8 @@ export function createApp() {
     app.use('/auth/login', loginLimiter);
     app.use('/auth', authRouter);
     app.use('/parent', parentRouter);
+    app.use('/student', studentAppRouter);
+    app.use('/app', appConfigRouter);
     app.use('/whatsapp-cloud/webhook', whatsappCloudWebhookRouter);
     app.use(resolveTenant);
     app.use(idempotencyMiddleware);

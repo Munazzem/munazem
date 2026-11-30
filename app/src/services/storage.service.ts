@@ -6,6 +6,7 @@ const STORAGE_KEYS = {
   REFRESH_TOKEN: 'monazem_parent_refresh_token',
   DEVICE_ID: 'monazem_parent_device_id',
   USER_DATA: 'monazem_parent_user_data',
+  APP_ROLE: 'monazem_app_role',
   PERMISSION_ASKED_AT: 'monazem_parent_permission_asked_at',
   NOTIFICATIONS_ENABLED: '@monazem_notifications_enabled',
 } as const;
@@ -97,12 +98,22 @@ export const StorageService = {
     return deviceId;
   },
 
+  // App Role ('parent' | 'student') — defaults to 'parent' for existing sessions
+  async getAppRole(): Promise<'parent' | 'student'> {
+    const val = await getItem(STORAGE_KEYS.APP_ROLE);
+    return val === 'student' ? 'student' : 'parent';
+  },
+  async setAppRole(role: 'parent' | 'student'): Promise<void> {
+    return setItem(STORAGE_KEYS.APP_ROLE, role);
+  },
+
   // Clear all session credentials on logout
   async clearSession(): Promise<void> {
     await Promise.all([
       deleteItem(STORAGE_KEYS.ACCESS_TOKEN),
       deleteItem(STORAGE_KEYS.REFRESH_TOKEN),
       deleteItem(STORAGE_KEYS.USER_DATA),
+      deleteItem(STORAGE_KEYS.APP_ROLE),
     ]);
   },
 

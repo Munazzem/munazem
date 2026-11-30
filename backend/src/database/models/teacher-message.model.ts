@@ -25,9 +25,15 @@ const teacherMessageSchema = new Schema<ITeacherMessageDocument>(
       ref: 'User',
       required: true,
     },
+    audience: {
+      type: String,
+      enum: ['PARENTS', 'STUDENTS'],
+      default: 'PARENTS',
+      index: true,
+    },
     targetType: {
       type: String,
-      enum: ['GROUP', 'GRADE'],
+      enum: ['ALL', 'GROUP', 'GRADE'],
       required: true,
     },
     groupId: {
@@ -42,8 +48,9 @@ const teacherMessageSchema = new Schema<ITeacherMessageDocument>(
     },
     gradeLevel: {
       type: String,
-      enum: Object.values(GradeLevel),
-      required: true,
+      enum: [...Object.values(GradeLevel), null],
+      required: false,
+      default: null,
     },
     title: {
       type: String,
@@ -52,8 +59,34 @@ const teacherMessageSchema = new Schema<ITeacherMessageDocument>(
     },
     body: {
       type: String,
-      required: true,
+      required: false,
+      default: '',
       trim: true,
+    },
+    attachments: {
+      type: [
+        {
+          kind: { type: String, enum: ['PDF', 'IMAGE', 'AUDIO'], required: true },
+          key: { type: String, required: true },
+          mime: { type: String, required: true },
+          sizeBytes: { type: Number, required: true, min: 0 },
+          fileName: { type: String, trim: true },
+          durationSec: { type: Number, min: 0 },
+          width: { type: Number, min: 0 },
+          height: { type: Number, min: 0 },
+          transcodingStatus: {
+            type: String,
+            enum: ['READY', 'PROCESSING', 'FAILED'],
+            default: 'READY',
+          },
+        },
+      ],
+      default: [],
+    },
+    hasAttachments: {
+      type: Boolean,
+      default: false,
+      index: true,
     },
     clientRequestId: {
       type: String,

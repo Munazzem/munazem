@@ -87,3 +87,21 @@ export interface IParentJwtPayload {
   iat?: number;
   exp?: number;
 }
+
+export interface IStudentJwtPayload {
+  role: 'student';
+  primaryStudentId: string;
+  studentIds: string[];
+  deviceId: string;
+  isActive: boolean;
+  iat?: number;
+  exp?: number;
+}
+
+export interface IAppUserScope {
+  role: 'parent' | 'student';
+  parentId?: string;
+  primaryStudentId?: string;
+  studentIds?: string[];
+  deviceId: string;
+}

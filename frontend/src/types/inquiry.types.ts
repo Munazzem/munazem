@@ -1,5 +1,6 @@
 export type InquiryStatus = 'PENDING' | 'ESCALATED' | 'REPLIED' | 'CANCELLED';
 export type InquiryAssignee = 'ASSISTANT' | 'TEACHER';
+export type InquirySenderRole = 'PARENT' | 'STUDENT';
 export type InquiryCategory =
   | 'ABSENCE_EXCUSE'
   | 'FINANCIAL'
@@ -77,6 +78,8 @@ export interface InquiryCountsResponse {
   assistantOpen: number;
   escalatedOpen: number;
   totalOpen: number;
+  parentOpen?: number;
+  studentOpen?: number;
 }
 
 export interface PaginatedInquiriesResponse {

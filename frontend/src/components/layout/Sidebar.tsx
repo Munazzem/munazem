@@ -26,14 +26,18 @@ import {
     MessageSquare,
     Cloud,
     Inbox,
+    FolderUp,
+    HelpCircle,
+    Smartphone,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/lib/store/auth.store';
 import { useUIStore } from '@/lib/store/ui.store';
 import { QK } from '@/lib/query-keys';
 import { fetchInquiryCounts } from '@/lib/api/inquiries';
+import { fetchTeacherCloudConfig } from '@/lib/api/whatsapp-cloud';
 
-const getNavItems = (role?: string, permissions?: any) => {
+const getNavItems = (role?: string, permissions?: any, whatsappCloudEnabled = false, studentFilesEnabled = false) => {
     if (role === 'superAdmin') {
         return [
             { name: 'لوحة التحكم',   href: '/admin',          icon: LayoutDashboard },
@@ -45,6 +49,8 @@ const getNavItems = (role?: string, permissions?: any) => {
             { name: 'إدارة المستخدمين', href: '/dashboard/users', icon: Users       },
             { name: 'قوالب الواتساب', href: '/admin/settings/templates', icon: FileText },
             { name: 'واتساب الرسمي (Cloud)', href: '/admin/whatsapp-cloud', icon: Cloud },
+            { name: 'رفع ملفات الطلاب (R2)', href: '/admin/student-files', icon: FolderUp },
+            { name: 'إصدار التطبيق', href: '/admin/mobile-app', icon: Smartphone },
             { name: 'الإعدادات',     href: '/dashboard/settings', icon: Settings    },
         ];
     }
@@ -124,27 +130,35 @@ const getNavItems = (role?: string, permissions?: any) => {
         { name: 'الإعدادات',         href: '/dashboard/settings',  icon: Settings        },
     ];
 
-    // Teacher gets extra links: Parent Messages, Parent Inquiries, WhatsApp Cloud, and Assistants Management
+    // Teacher gets extra links: Student Files, Student Inquiries, Parent Messages, Parent Inquiries, WhatsApp Cloud (ONLY if enabled by SuperAdmin), and Assistants Management
     if (role === 'teacher') {
-        base.splice(8, 0,
-            { name: 'رسائل أولياء الأمور',     href: '/messages',       icon: MessageSquare },
-            { name: 'استفسارات أولياء الأمور', href: '/inquiries',      icon: Inbox         },
-            { name: 'واتساب الرسمي (Cloud)',   href: '/whatsapp-cloud', icon: Cloud         },
-            { name: 'المساعدين',               href: '/assistants',     icon: ShieldCheck   }
-        );
+        const teacherExtras = [
+            ...(studentFilesEnabled
+                ? [{ name: 'ملفات ورسائل الطلاب', href: '/student-files', icon: FolderUp }]
+                : []),
+            { name: 'استفسارات الطلاب',        href: '/student-inquiries', icon: HelpCircle    },
+            { name: 'رسائل أولياء الأمور',     href: '/messages',          icon: MessageSquare },
+            { name: 'استفسارات أولياء الأمور', href: '/inquiries',         icon: Inbox         },
+            ...(whatsappCloudEnabled
+                ? [{ name: 'واتساب الرسمي (Cloud)', href: '/whatsapp-cloud', icon: Cloud }]
+                : []),
+            { name: 'المساعدين',               href: '/assistants',        icon: ShieldCheck   },
+        ];
+        base.splice(8, 0, ...teacherExtras);
     }
 
-    // Assistant gets Parent Inquiries only when canManageInquiries === true
+    // Assistant gets Parent & Student Inquiries only when canManageInquiries === true
     if (role === 'assistant' && permissions?.canManageInquiries === true) {
         base.splice(8, 0,
-            { name: 'استفسارات أولياء الأمور', href: '/inquiries', icon: Inbox }
+            { name: 'استفسارات الطلاب',        href: '/student-inquiries', icon: HelpCircle },
+            { name: 'استفسارات أولياء الأمور', href: '/inquiries',         icon: Inbox      }
         );
     }
 
     // Assistant permissions filter
     if (role === 'assistant' && permissions) {
         return base.filter((item) => {
-            if (item.href === '/inquiries' && permissions.canManageInquiries !== true) return false;
+            if ((item.href === '/inquiries' || item.href === '/student-inquiries') && permissions.canManageInquiries !== true) return false;
             if (item.href === '/dashboard/payments' && permissions.canViewFinancials === false && permissions.canRecordPayments === false) return false;
             if (item.href === '/reports' && permissions.canViewFinancials === false) return false;
             if (item.href === '/groups' && permissions.canManageGroups === false) return false;
@@ -174,7 +188,23 @@ export function Sidebar() {
 
     const activePermissions =
         user?.role === 'centerSupervisor' ? user?.supervisorPermissions : user?.assistantPermissions;
-    const navItems = getNavItems(user?.role, activePermissions);
+
+    // Only check WhatsApp Cloud access for teachers so the link stays hidden unless enabled by SuperAdmin
+    const { data: teacherCloudConfig } = useQuery({
+        queryKey: ['whatsapp-cloud', 'teacher-config', user?.id],
+        queryFn: fetchTeacherCloudConfig,
+        enabled: isMounted && user?.role === 'teacher' && Boolean(user?.id),
+        staleTime: 30_000,
+        refetchOnWindowFocus: false,
+        retry: false,
+    });
+
+    const navItems = getNavItems(
+        user?.role,
+        activePermissions,
+        teacherCloudConfig?.enabledByAdmin === true,
+        Boolean((user as any)?.features?.studentFilesEnabled)
+    );
 
     // Fetch open inquiry counts only in standalone Teacher / permitted Assistant mode (never in Center mode)
     const canAccessInquiries =
@@ -184,16 +214,18 @@ export function Sidebar() {
 
     const { data: inquiryCounts } = useQuery({
         queryKey: QK.inquiries.counts,
-        queryFn: fetchInquiryCounts,
+        queryFn: () => fetchInquiryCounts(),
         enabled: canAccessInquiries,
         staleTime: 60_000,
         refetchOnWindowFocus: false,
     });
 
-    const openInquiriesBadgeCount =
+    const openParentInquiriesBadge = inquiryCounts?.parentOpen ?? (
         user?.role === 'assistant'
             ? (inquiryCounts?.assistantOpen ?? 0)
-            : (inquiryCounts?.totalOpen ?? 0);
+            : (inquiryCounts?.totalOpen ?? 0)
+    );
+    const openStudentInquiriesBadge = inquiryCounts?.studentOpen ?? 0;
 
     const handleLogout = () => {
         logout();
@@ -285,9 +317,14 @@ export function Sidebar() {
                             )}></div>
                             <item.icon className={cn("h-5 w-5 shrink-0", isActive ? "text-primary" : "text-gray-400")} />
                             <span className="truncate">{item.name}</span>
-                            {item.href === '/inquiries' && openInquiriesBadgeCount > 0 && (
+                            {item.href === '/inquiries' && openParentInquiriesBadge > 0 && (
                                 <span className="mr-auto inline-flex items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[11px] font-bold text-white min-w-[20px]">
-                                    {openInquiriesBadgeCount > 99 ? '99+' : openInquiriesBadgeCount}
+                                    {openParentInquiriesBadge > 99 ? '99+' : openParentInquiriesBadge}
+                                </span>
+                            )}
+                            {item.href === '/student-inquiries' && openStudentInquiriesBadge > 0 && (
+                                <span className="mr-auto inline-flex items-center justify-center rounded-full bg-sky-500 px-1.5 py-0.5 text-[11px] font-bold text-white min-w-[20px]">
+                                    {openStudentInquiriesBadge > 99 ? '99+' : openStudentInquiriesBadge}
                                 </span>
                             )}
                         </Link>

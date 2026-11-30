@@ -14,8 +14,6 @@ describe('Phase 1 Unit: TeacherMessage Model & Types', () => {
     expect(validationError?.errors['teacherId']).toBeDefined();
     expect(validationError?.errors['sentBy']).toBeDefined();
     expect(validationError?.errors['targetType']).toBeDefined();
-    expect(validationError?.errors['gradeLevel']).toBeDefined();
-    expect(validationError?.errors['body']).toBeDefined();
     expect(validationError?.errors['clientRequestId']).toBeDefined();
   });
 

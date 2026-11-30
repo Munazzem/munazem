@@ -16,6 +16,7 @@ import {
   INQUIRY_STATUS_LABELS,
   type InquiryBoxFilter,
   type InquiryCategory,
+  type InquirySenderRole,
   type InquiryStateFilter,
   type InquiryStatus,
 } from '@/types/inquiry.types';
@@ -142,6 +143,14 @@ function getCategoryBadgeClass(category: InquiryCategory): string {
 }
 
 export default function InquiriesPage() {
+  return <InquiriesPageView senderRole="PARENT" />;
+}
+
+export function InquiriesPageView({
+  senderRole = 'PARENT',
+}: {
+  senderRole?: InquirySenderRole;
+}) {
   const user = useAuthStore((s) => s.user);
   const isAllowed =
     user?.role === 'teacher' ||
@@ -159,17 +168,20 @@ export default function InquiriesPage() {
           غير مصرح بالوصول
         </h2>
         <p className="text-sm text-gray-500 mt-1 max-w-md">
-          صفحة إدارة استفسارات وطلبات أولياء الأمور متاحة للمعلم أو للمساعد
-          المخوّل بصلاحية إدارة الاستفسارات فقط.
+          صفحة إدارة الاستفسارات متاحة للمعلم أو للمساعد المخوّل بصلاحية إدارة الاستفسارات فقط.
         </p>
       </div>
     );
   }
 
-  return <InquiriesDashboardContent />;
+  return <InquiriesDashboardContent senderRole={senderRole} />;
 }
 
-function InquiriesDashboardContent() {
+function InquiriesDashboardContent({
+  senderRole,
+}: {
+  senderRole: InquirySenderRole;
+}) {
   const user = useAuthStore((s) => s.user);
   const queryClient = useQueryClient();
   const isAssistant = user?.role === 'assistant';
@@ -230,24 +242,25 @@ function InquiriesDashboardContent() {
     }
   };
 
-  // 1. Fetch Counts
+  // 1. Fetch Counts (isolated by senderRole: PARENT vs STUDENT)
   const { data: countsData, isFetching: isFetchingCounts } = useQuery({
-    queryKey: QK.inquiries.counts,
-    queryFn: fetchInquiryCounts,
+    queryKey: [...QK.inquiries.counts, senderRole],
+    queryFn: () => fetchInquiryCounts(senderRole),
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
 
-  // 2. Fetch Inquiries List
+  // 2. Fetch Inquiries List (isolated by senderRole: PARENT vs STUDENT)
   const listFilters = useMemo(
     () => ({
       box: boxFilter,
       state: stateFilter,
+      senderRole,
       category: categoryFilter === 'ALL' ? undefined : categoryFilter,
       page,
       limit,
     }),
-    [boxFilter, stateFilter, categoryFilter, page, limit]
+    [boxFilter, stateFilter, senderRole, categoryFilter, page, limit]
   );
 
   const {
@@ -429,11 +442,14 @@ function InquiriesDashboardContent() {
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2.5">
             <Inbox className="h-6 w-6 text-indigo-600" />
-            استفسارات وطلبات أولياء الأمور
+            {senderRole === 'STUDENT'
+              ? 'استفسارات الطلاب'
+              : 'استفسارات وطلبات أولياء الأمور'}
           </h1>
           <p className="text-sm text-gray-500 mt-1">
-            استقبال استفسارات واعتذارات أولياء الأمور والرد عليها مع إشعار فوري
-            في تطبيق ولي الأمر
+            {senderRole === 'STUDENT'
+              ? 'استقبال استفسارات الطلاب والرد عليها (منفصلة تماماً عن استفسارات أولياء الأمور)'
+              : 'استقبال استفسارات واعتذارات أولياء الأمور والرد عليها مع إشعار فوري في تطبيق ولي الأمر'}
           </p>
         </div>
 

@@ -115,6 +115,14 @@ const userSchema = new Schema<IUserDocument>(
         },
         features: {
             homeworkTracking: { type: Boolean, default: false },
+            studentFilesEnabled: { type: Boolean, default: false },
+        },
+        // ── Cloudflare R2 Media Storage Usage (open for teachers, tracked for Super Admin) ─
+        storageUsage: {
+            totalBytes: { type: Number, default: 0, min: 0 },
+            pdfCount:   { type: Number, default: 0, min: 0 },
+            imageCount: { type: Number, default: 0, min: 0 },
+            audioCount: { type: Number, default: 0, min: 0 },
         },
         // ── Center-specific fields (centerOwner & centerSupervisor only) ──────
         centerId: {

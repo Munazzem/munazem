@@ -7,9 +7,11 @@ import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import { Save, Loader2, Info, Tag, Megaphone, DollarSign } from 'lucide-react';
+import { Save, Loader2, Info, Tag, Megaphone, DollarSign, Smartphone, HardDrive } from 'lucide-react';
 import PromoCodesSettings from './PromoCodesSettings';
 import AnnouncementsSettings from './AnnouncementsSettings';
+import MobileAppSettings from './MobileAppSettings';
+import StorageUsageSettings from './StorageUsageSettings';
 
 function PricingSettings() {
     const queryClient = useQueryClient();
@@ -162,6 +164,14 @@ export default function AdminSettingsPage() {
                         <Megaphone className="h-4 w-4" />
                         الإشعارات العامة
                     </TabsTrigger>
+                    <TabsTrigger value="mobile-app" className="flex-1 sm:flex-none gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary">
+                        <Smartphone className="h-4 w-4" />
+                        إصدار التطبيق
+                    </TabsTrigger>
+                    <TabsTrigger value="storage" className="flex-1 sm:flex-none gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary">
+                        <HardDrive className="h-4 w-4" />
+                        تخزين الملفات (R2)
+                    </TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="pricing" className="mt-0 outline-none">
@@ -174,6 +184,14 @@ export default function AdminSettingsPage() {
 
                 <TabsContent value="announcements" className="mt-0 outline-none">
                     <AnnouncementsSettings />
+                </TabsContent>
+
+                <TabsContent value="mobile-app" className="mt-0 outline-none">
+                    <MobileAppSettings />
+                </TabsContent>
+
+                <TabsContent value="storage" className="mt-0 outline-none">
+                    <StorageUsageSettings />
                 </TabsContent>
             </Tabs>
         </div>

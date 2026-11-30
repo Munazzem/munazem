@@ -59,10 +59,19 @@ const inquiryReplySchema = new Schema<IInquiryReply>(
 
 const parentInquirySchema = new Schema<IParentInquiryDocument>(
   {
+    senderRole: {
+      type: String,
+      enum: ['PARENT', 'STUDENT'],
+      default: 'PARENT',
+      index: true,
+    },
     parentId: {
       type: Schema.Types.ObjectId,
       ref: 'Parent',
-      required: true,
+      required: function (this: IParentInquiryDocument) {
+        return this.senderRole !== 'STUDENT';
+      },
+      default: null,
     },
     studentId: {
       type: Schema.Types.ObjectId,

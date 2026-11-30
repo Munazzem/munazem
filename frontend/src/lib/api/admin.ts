@@ -248,6 +248,71 @@ export const clearAllFailedWhatsAppJobs = async (): Promise<{ cleared: number }>
     return (res as any).data;
 };
 
+// ── MOBILE APP VERSION & FORCE UPDATE ────────────────────────────────────────
+
+export interface MobileAppConfig {
+    latestVersion: string;
+    minVersion: string;
+    forceUpdate: boolean;
+    updateTitle: string;
+    updateMessage: string;
+    androidUpdateUrl: string;
+    iosUpdateUrl: string;
+}
+
+export const fetchMobileAppConfig = async (): Promise<MobileAppConfig> => {
+    const res = await apiClient.get('/admin/platform-settings/mobile-app');
+    return (res as any).data;
+};
+
+export const updateMobileAppConfig = async (data: Partial<MobileAppConfig>): Promise<MobileAppConfig> => {
+    const res = await apiClient.patch('/admin/platform-settings/mobile-app', data);
+    return (res as any).data;
+};
+
+// ── R2 STORAGE USAGE ANALYTICS ───────────────────────────────────────────────
+
+export interface TeacherStorageItem {
+    teacherId: string;
+    name: string;
+    phone: string;
+    subject: string;
+    studentFilesEnabled: boolean;
+    totalBytes: number;
+    totalMB: number;
+    pdfCount: number;
+    imageCount: number;
+    audioCount: number;
+}
+
+export interface StorageUsageResponse {
+    summary: {
+        totalBytes: number;
+        totalMB: number;
+        totalGB: number;
+        totalPdfs: number;
+        totalImages: number;
+        totalAudios: number;
+        teachersWithFiles: number;
+    };
+    teachers: TeacherStorageItem[];
+}
+
+export const fetchStorageUsage = async (): Promise<StorageUsageResponse> => {
+    const res = await apiClient.get('/admin/storage-usage');
+    return (res as any).data;
+};
+
+export const toggleTeacherStudentFilesAccess = async (
+    teacherId: string,
+    enabled: boolean
+): Promise<{ teacherId: string; studentFilesEnabled: boolean }> => {
+    const res = await apiClient.patch(`/admin/tenants/${teacherId}/student-files-access`, {
+        enabled,
+    });
+    return (res as any).data;
+};
+
 // ── SETTINGS ──────────────────────────────────────────
 
 export const fetchWhatsAppTemplates = async (): Promise<{ session_absent: string[]; exam_result: string[] }> => {

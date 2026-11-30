@@ -563,6 +563,7 @@ describe('Phase 2 Integration: Teacher Messages API & End-to-End Delivery', () =
     expect(res.body.data).toEqual({
       targetStudentCount: 2,
       reachedParentCount: 1,
+      reachedStudentAppCount: 0,
       studentsWithoutParentCount: 1,
     });
   });

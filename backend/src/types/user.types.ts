@@ -49,6 +49,13 @@ export interface IUser {
   assistantsAccessEnabled?: boolean;
   features?: {
     homeworkTracking?: boolean;
+    studentFilesEnabled?: boolean;
+  };
+  storageUsage?: {
+    totalBytes: number;
+    pdfCount: number;
+    imageCount: number;
+    audioCount: number;
   };
   // ── Center-specific fields (centerOwner & centerSupervisor only) ──
   centerId?:               Types.ObjectId | null;

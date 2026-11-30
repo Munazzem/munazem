@@ -183,7 +183,7 @@ const AttendanceRow: React.FC<{ record: AttendanceRecord; isLast: boolean }> = (
           {record.teacherName}
           {record.groupName ? ` • ${record.groupName}` : ''}
         </Text>
-        {!!record.time && (
+        {!!record.time && record.status !== 'ABSENT' && record.status !== 'EXCUSED' && (
           <View style={rowStyles.timeRow}>
             <Clock size={12} color="#0f4c81" />
             <Text style={rowStyles.timeText}>الحضور بالظبط: {record.time}</Text>

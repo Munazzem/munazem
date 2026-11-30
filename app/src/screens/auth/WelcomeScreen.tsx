@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity,
-  StatusBar, Dimensions,
+  StatusBar, Dimensions, ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -16,7 +16,6 @@ import {
   CalendarCheck,
   TrendingUp,
   WalletCards,
-  Sparkles,
 } from 'lucide-react-native';
 
 const { width: W, height: H } = Dimensions.get('window');
@@ -84,175 +83,156 @@ export const WelcomeScreen: React.FC<Props> = ({ navigation }) => (
     <StatusBar barStyle="light-content" backgroundColor="#081529" />
     <Background />
     <SafeAreaView style={s.safe}>
-      <View style={s.body}>
+      <ScrollView
+        contentContainerStyle={s.scrollContent}
+        showsVerticalScrollIndicator={false}
+        bounces={false}
+      >
+        <View style={s.body}>
 
-        {/* Logo with elegant double glowing ring */}
-        <View style={s.logoWrap}>
-          <View style={s.logoOuterRing}>
-            <View style={s.logoRing}>
-              <View style={s.logoBadge}>
-                <GraduationCap size={40} color="#38bdf8" strokeWidth={2.2} />
-              </View>
+          {/* Clean Brand Emblem */}
+          <View style={s.logoWrap}>
+            <View style={s.logoBadge}>
+              <GraduationCap size={34} color="#38bdf8" strokeWidth={2.2} />
             </View>
+          </View>
+
+          <Text style={s.appName}>مُنظَّم</Text>
+          <Text style={s.tagline}>كل تفاصيل ابنك التعليمية في مكان واحد</Text>
+          <Text style={s.desc}>
+            منظومة متكاملة لمتابعة مسيرة ابنك الدراسية مع السنتر بكل دقة ويسر
+          </Text>
+
+          {/* Features without any emojis - sleek vector badges */}
+          <View style={s.features}>
+            {FEATURES.map((f, i) => {
+              const Icon = f.icon;
+              return (
+                <View key={i} style={s.featureRow}>
+                  <View style={[s.featureIconBox, { backgroundColor: f.bg, borderColor: f.border }]}>
+                    <Icon size={20} color={f.color} strokeWidth={2.2} />
+                  </View>
+                  <View style={s.featureTextCol}>
+                    <Text style={s.featureTitle}>{f.title}</Text>
+                    <Text style={s.featureDesc}>{f.desc}</Text>
+                  </View>
+                </View>
+              );
+            })}
           </View>
         </View>
 
-        {/* Brand */}
-        <View style={s.brandBadge}>
-          <Sparkles size={13} color="#38bdf8" />
-          <Text style={s.brandBadgeText}>تطبيق ولي الأمر الموحد</Text>
+        {/* CTA Footer: Role Selection */}
+        <View style={s.footer}>
+          <TouchableOpacity
+            style={s.btn}
+            activeOpacity={0.88}
+            onPress={() => navigation.navigate('LoginChoice')}
+          >
+            <ArrowLeft size={20} color="#081529" strokeWidth={2.6} />
+            <Text style={s.btnText}>أنا ولي أمر</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              s.btn,
+              {
+                backgroundColor: 'rgba(56,189,248,0.14)',
+                borderWidth: 1.5,
+                borderColor: 'rgba(56,189,248,0.45)',
+              },
+            ]}
+            activeOpacity={0.88}
+            onPress={() => navigation.navigate('BarcodeScanner', { mode: 'student' })}
+          >
+            <GraduationCap size={20} color="#38bdf8" strokeWidth={2.4} />
+            <Text style={[s.btnText, { color: '#f8fafc' }]}>أنا طالب (مسح الكارت)</Text>
+          </TouchableOpacity>
+
+          <View style={s.trust}>
+            <ShieldCheck size={14} color="#38bdf8" />
+            <Text style={s.trustText}>نظام مشفر وآمن لأولياء الأمور والطلاب</Text>
+          </View>
         </View>
-
-        <Text style={s.appName}>مُنظَّم</Text>
-        <Text style={s.tagline}>كل تفاصيل ابنك التعليمية في مكان واحد</Text>
-        <Text style={s.desc}>
-          منظومة متكاملة لمتابعة مسيرة ابنك الدراسية مع السنتر بكل دقة ويسر
-        </Text>
-
-        {/* Features without any emojis - sleek vector badges */}
-        <View style={s.features}>
-          {FEATURES.map((f, i) => {
-            const Icon = f.icon;
-            return (
-              <View key={i} style={s.featureRow}>
-                <View style={[s.featureIconBox, { backgroundColor: f.bg, borderColor: f.border }]}>
-                  <Icon size={20} color={f.color} strokeWidth={2.2} />
-                </View>
-                <View style={s.featureTextCol}>
-                  <Text style={s.featureTitle}>{f.title}</Text>
-                  <Text style={s.featureDesc}>{f.desc}</Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      </View>
-
-      {/* CTA Footer */}
-      <View style={s.footer}>
-        <TouchableOpacity
-          style={s.btn}
-          activeOpacity={0.88}
-          onPress={() => navigation.navigate('LoginChoice')}
-        >
-          <ArrowLeft size={20} color="#081529" strokeWidth={2.6} />
-          <Text style={s.btnText}>ابدأ الآن</Text>
-        </TouchableOpacity>
-
-        <View style={s.trust}>
-          <ShieldCheck size={14} color="#38bdf8" />
-          <Text style={s.trustText}>نظام مشفر وآمن مخصص لأولياء الأمور</Text>
-        </View>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   </View>
 );
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#081529' },
-  safe: { flex: 1, justifyContent: 'space-between', paddingHorizontal: spacing.lg },
-  body: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: spacing.md },
+  safe: { flex: 1 },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.md,
+  },
+  body: { alignItems: 'center', justifyContent: 'center', paddingTop: spacing.xs },
 
   // Logo
-  logoWrap: { marginBottom: spacing.md },
-  logoOuterRing: {
-    padding: 6,
-    borderRadius: 60,
-    backgroundColor: 'rgba(56,189,248,0.06)',
-  },
-  logoRing: {
-    width: 94,
-    height: 94,
-    borderRadius: 47,
-    backgroundColor: 'rgba(56,189,248,0.12)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(56,189,248,0.4)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#38bdf8',
-    shadowOpacity: 0.35,
-    shadowRadius: 22,
-    elevation: 8,
-  },
+  logoWrap: { marginBottom: spacing.sm },
   logoBadge: {
-    width: 74,
-    height: 74,
-    borderRadius: 37,
-    backgroundColor: '#0a2342',
+    width: 68,
+    height: 68,
+    borderRadius: 20,
+    backgroundColor: '#0d284d',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
-  },
-
-  // Brand Badge
-  brandBadge: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(56,189,248,0.1)',
-    paddingHorizontal: spacing.md,
-    paddingVertical: 5,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: 'rgba(56,189,248,0.22)',
-    marginBottom: spacing.xs,
-  },
-  brandBadgeText: {
-    fontFamily: typography.bold,
-    fontSize: 12,
-    color: '#38bdf8',
+    borderColor: 'rgba(56,189,248,0.28)',
   },
 
   // Brand Titles
   appName: {
     fontFamily: typography.extraBold,
-    fontSize: 40,
+    fontSize: 34,
     color: '#ffffff',
     textAlign: 'center',
     letterSpacing: 0.5,
     textShadowColor: 'rgba(56,189,248,0.45)',
     textShadowOffset: { width: 0, height: 2 },
     textShadowRadius: 14,
-    marginBottom: 4,
+    marginBottom: 2,
   },
   tagline: {
     fontFamily: typography.bold,
-    fontSize: 16,
+    fontSize: 15,
     color: '#38bdf8',
     textAlign: 'center',
     marginBottom: 4,
   },
   desc: {
     fontFamily: typography.regular,
-    fontSize: 13,
+    fontSize: 12.5,
     color: '#94a3b8',
     textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: spacing.lg,
-    paddingHorizontal: spacing.md,
+    lineHeight: 18,
+    marginBottom: spacing.md,
+    paddingHorizontal: spacing.sm,
   },
 
   // Features List
   features: {
-    gap: spacing.sm,
+    gap: 8,
     alignSelf: 'stretch',
-    paddingHorizontal: spacing.sm,
+    paddingHorizontal: spacing.xs,
   },
   featureRow: {
     flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: spacing.md,
     backgroundColor: 'rgba(15,41,77,0.72)',
-    borderRadius: 16,
+    borderRadius: 14,
     paddingHorizontal: spacing.md,
-    paddingVertical: 12,
+    paddingVertical: 10,
     borderWidth: 1,
     borderColor: 'rgba(56,189,248,0.16)',
   },
   featureIconBox: {
-    width: 44,
-    height: 44,
+    width: 40,
+    height: 40,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -279,26 +259,26 @@ const s = StyleSheet.create({
 
   // CTA Footer
   footer: {
-    paddingBottom: spacing.lg,
-    paddingTop: spacing.xs,
-    gap: spacing.sm,
+    paddingBottom: spacing.sm,
+    paddingTop: spacing.md,
+    gap: 10,
   },
   btn: {
     backgroundColor: '#38bdf8',
-    borderRadius: 16,
-    paddingVertical: 16,
+    borderRadius: 15,
+    paddingVertical: 14,
     flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.sm,
     shadowColor: '#38bdf8',
-    shadowOpacity: 0.45,
-    shadowRadius: 18,
-    elevation: 8,
+    shadowOpacity: 0.4,
+    shadowRadius: 14,
+    elevation: 6,
   },
   btnText: {
     fontFamily: typography.bold,
-    fontSize: 17,
+    fontSize: 16,
     color: '#081529',
   },
   trust: {

@@ -66,7 +66,11 @@ apiClient.interceptors.response.use(
     }
 
     // Do not attempt refresh on login or refresh routes themselves
-    if (originalRequest.url?.includes('/auth/verify-barcode') || originalRequest.url?.includes('/auth/refresh')) {
+    if (
+      originalRequest.url?.includes('/auth/verify-barcode') ||
+      originalRequest.url?.includes('/auth/login') ||
+      originalRequest.url?.includes('/auth/refresh')
+    ) {
       return Promise.reject(error);
     }
 
@@ -92,7 +96,11 @@ apiClient.interceptors.response.use(
         throw new Error('No refresh token available');
       }
 
-      const response = await axios.post(`${API_BASE_URL}${ENDPOINTS.REFRESH}`, {
+      const currentRole = useAuthStore.getState().role;
+      const refreshEndpoint =
+        currentRole === 'student' ? ENDPOINTS.STUDENT_REFRESH : ENDPOINTS.REFRESH;
+
+      const response = await axios.post(`${API_BASE_URL}${refreshEndpoint}`, {
         refreshToken,
         deviceId,
       });

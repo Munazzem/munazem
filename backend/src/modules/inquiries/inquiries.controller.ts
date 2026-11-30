@@ -61,7 +61,11 @@ export class InquiriesController {
   ) {
     try {
       const tenantId = (req as any).tenantId;
-      const data = await InquiriesService.getStaffInquiryCounts(tenantId);
+      const senderRole =
+        req.query.senderRole === 'PARENT' || req.query.senderRole === 'STUDENT'
+          ? req.query.senderRole
+          : undefined;
+      const data = await InquiriesService.getStaffInquiryCounts(tenantId, senderRole);
       return SuccessResponse({
         res,
         message: 'تم جلب عدادات الاستفسارات بنجاح',
