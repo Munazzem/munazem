@@ -2247,6 +2247,7 @@ export class AttendanceService {
             
         if (!session) throw NotFoundException({ message: 'الحصة غير موجودة' });
 
+        const groupId        = (session.groupId as any)?._id || session.groupId;
         const groupName      = (session.groupId as any)?.name || 'مجموعة غير معروفة';
         const rawTeacherName = teacher?.name || '';
         const subject        = (teacher as any)?.subject || '';
@@ -2264,7 +2265,7 @@ export class AttendanceService {
 
         // 1. Get all students in the group — sorted alphabetically
         const allStudents = await StudentModel.find(
-            { groupId: session.groupId, teacherId, isActive: true },
+            { groupId, teacherId, isActive: true },
             { studentName: 1, parentPhone: 1 }
         ).sort({ studentName: 1 }).lean();
 
@@ -2273,7 +2274,7 @@ export class AttendanceService {
         const attendedSet = new Map(records.map(r => [r.studentId.toString(), r]));
 
         // Check for guest attendances in other groups within compensation window
-        const { windowStart, windowEnd } = await AttendanceService.getCompensationWindow(session.groupId, session.date);
+        const { windowStart, windowEnd } = await AttendanceService.getCompensationWindow(groupId, session.date);
 
         const studentIds = allStudents.map(s => s._id);
         const guestAttendances = await AttendanceModel.find({

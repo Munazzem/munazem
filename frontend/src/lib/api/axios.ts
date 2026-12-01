@@ -259,8 +259,73 @@ async function resolveOfflineData(url: string, params?: any): Promise<any | null
             }
         }
 
-        // 7. Attendance for session (merge STORES.ATTENDANCE + OutboxService so nothing is ever lost)
-        if (cleanUrl.startsWith('/attendance/session/')) {
+        // 7a. WhatsApp links for session (offline/Lie-Fi local generation from IndexedDB)
+        if (cleanUrl.startsWith('/attendance/session/') && cleanUrl.endsWith('/whatsapp-links')) {
+            const sessionId = cleanUrl.replace('/attendance/session/', '').replace('/whatsapp-links', '');
+            const [session, storedRecords, pendingMutations] = await Promise.all([
+                OfflineStorageService.getOfflineSessionById(sessionId),
+                OfflineStorageService.getOfflineAttendanceRecords(sessionId),
+                OutboxService.getPendingMutations(sessionId),
+            ]);
+            const rawGid = typeof session?.groupId === 'object' ? session?.groupId?._id : session?.groupId;
+            const students = rawGid
+                ? await OfflineStorageService.getOfflineStudents({ groupId: rawGid.toString() })
+                : [];
+            const group = rawGid ? await OfflineStorageService.getOfflineGroupById(rawGid.toString()) : null;
+            const groupName = group?.name || (typeof session?.groupId === 'object' ? session?.groupId?.name : '') || 'المجموعة';
+
+            const attMap = new Map<string, any>();
+            for (const r of storedRecords || []) {
+                const sId = (typeof r.studentId === 'object' ? r.studentId?._id : r.studentId)?.toString();
+                if (sId) attMap.set(sId, r);
+            }
+            for (const m of pendingMutations || []) {
+                const sId = (m.studentId || m.clientMutationId)?.toString();
+                if (sId && !attMap.has(sId)) {
+                    attMap.set(sId, { status: m.status || 'PRESENT', homeworkDone: m.homeworkDone });
+                }
+            }
+
+            const formatPhone = (phone?: string) => {
+                if (!phone) return '';
+                let clean = phone.replace(/\D/g, '');
+                if (clean.startsWith('01')) clean = '2' + clean;
+                else if (!clean.startsWith('20') && clean.length === 10) clean = '20' + clean;
+                return clean;
+            };
+
+            const links = students
+                .filter((s: any) => s.isActive !== false)
+                .map((s: any) => {
+                    const rec = attMap.get(s._id?.toString());
+                    const isCompensated = rec && rec.status === 'EXCUSED' && rec.notes?.includes('معوّض');
+                    const isPresent = rec && rec.status !== 'ABSENT' && rec.status !== 'EXCUSED';
+                    const status = isCompensated ? 'COMPENSATED' : isPresent ? 'PRESENT' : 'ABSENT';
+                    const waPhone = formatPhone(s.parentPhone);
+                    const msg = status === 'PRESENT'
+                        ? `السلام عليكم ولي أمر الطالب ${s.studentName}، نحيطكم علماً بحضوره حصة اليوم (${groupName}).`
+                        : status === 'COMPENSATED'
+                            ? `السلام عليكم ولي أمر الطالب ${s.studentName}، تم تعويض حصة اليوم (${groupName}).`
+                            : `السلام عليكم ولي أمر الطالب ${s.studentName}، نحيطكم علماً بغيابه عن حصة اليوم (${groupName}).`;
+                    return {
+                        studentId: s._id,
+                        studentName: s.studentName,
+                        parentPhone: s.parentPhone || '',
+                        status,
+                        homeworkDone: rec?.homeworkDone,
+                        whatsappLink: waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}` : '',
+                    };
+                });
+
+            return {
+                status: 'success',
+                message: 'تم تجهيز روابط واتساب من الكاش المحلي',
+                data: links,
+            };
+        }
+
+        // 7b. Attendance for session (merge STORES.ATTENDANCE + OutboxService so nothing is ever lost)
+        if (cleanUrl.startsWith('/attendance/session/') && !cleanUrl.endsWith('/whatsapp-links') && !cleanUrl.endsWith('/pdf')) {
             const sessionId = cleanUrl.replace('/attendance/session/', '');
             const [storedRecords, pendingMutations] = await Promise.all([
                 OfflineStorageService.getOfflineAttendanceRecords(sessionId),
@@ -3053,7 +3118,7 @@ apiClient.interceptors.response.use(
                     if (url === '/groups') OfflineStorageService.saveOfflineGroups(items);
                     else if (url === '/students') OfflineStorageService.saveOfflineStudents(items);
                     else if (url === '/sessions') OfflineStorageService.saveOfflineSessions(items);
-                    else if (url.startsWith('/attendance/session/')) {
+                    else if (url.startsWith('/attendance/session/') && !url.endsWith('/whatsapp-links') && !url.endsWith('/pdf')) {
                         const sessionId = url.replace('/attendance/session/', '');
                         const mergedAtt = await OfflineStorageService.syncSessionAttendanceFromServer(sessionId, items);
                         if (resData?.data?.data && Array.isArray(resData.data.data)) {
