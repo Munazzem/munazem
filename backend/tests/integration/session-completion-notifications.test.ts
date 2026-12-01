@@ -215,9 +215,11 @@ describe('Phase 3 Integration: Unified Session Completion Notifications & 48h St
             groupAssignedAt: enrolledDate,
         });
         await linkStudent(studentAdvanceComp._id);
+        // Use 2 hours before sessionDate (instead of -24h) so it never lands on a previous scheduled day
+        // (Saturday/Tuesday) when CI runs on Sunday or Wednesday.
         const otherGroupSession = await seedSession(otherGroup._id, {
             teacherId: teacher._id,
-            date: new Date(sessionDate.getTime() - 24 * 60 * 60 * 1000),
+            date: new Date(sessionDate.getTime() - 2 * 60 * 60 * 1000),
             status: SessionStatus.COMPLETED,
         });
         // Student 7 attended otherGroup session as guest earlier
