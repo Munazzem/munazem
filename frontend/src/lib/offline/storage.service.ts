@@ -394,6 +394,8 @@ export class OfflineStorageService {
                     .filter(Boolean)
             );
 
+            const validRecordsToCache = safeServerRecords.filter((r) => r && typeof r === 'object' && r._id);
+
             if (!hasPendingForSession) {
                 // All offline attendance for this session has synced; remove temporary local records for this session
                 for (const loc of existingLocal) {
@@ -402,8 +404,8 @@ export class OfflineStorageService {
                         await deleteFromStore(STORES.ATTENDANCE, idStr);
                     }
                 }
-                if (safeServerRecords.length > 0) {
-                    await putManyInStore(STORES.ATTENDANCE, safeServerRecords);
+                if (validRecordsToCache.length > 0) {
+                    await putManyInStore(STORES.ATTENDANCE, validRecordsToCache);
                 }
                 return safeServerRecords;
             }
@@ -414,15 +416,18 @@ export class OfflineStorageService {
                 return sId && !serverStudentIds.has(sId);
             });
 
-            if (safeServerRecords.length > 0) {
-                await putManyInStore(STORES.ATTENDANCE, safeServerRecords);
+            if (validRecordsToCache.length > 0) {
+                await putManyInStore(STORES.ATTENDANCE, validRecordsToCache);
             }
 
             return [...unsyncedLocalToKeep, ...safeServerRecords];
         } catch (err) {
             console.warn('[OfflineStorage] syncSessionAttendanceFromServer warning:', err);
-            if (safeServerRecords.length > 0) {
-                await putManyInStore(STORES.ATTENDANCE, safeServerRecords);
+            const validRecordsToCache = safeServerRecords.filter((r) => r && typeof r === 'object' && r._id);
+            if (validRecordsToCache.length > 0) {
+                try {
+                    await putManyInStore(STORES.ATTENDANCE, validRecordsToCache);
+                } catch {}
             }
             return safeServerRecords;
         }
